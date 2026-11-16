@@ -8,7 +8,37 @@ import {
 } from './Icons';
 import './Settings.css';
 
-const Settings = ({ settings, onUpdate, todayIntention, onOpenMorningModal }) => {
+const ToggleRow = ({ id, label, desc, checked, onToggle }) => (
+  <div className="guardian-toggle-row">
+    <div className="guardian-toggle-copy">
+      <label htmlFor={id} className="guardian-toggle-label">{label}</label>
+      {desc && <span className="guardian-toggle-desc">{desc}</span>}
+    </div>
+    <button
+      id={id}
+      type="button"
+      role="switch"
+      aria-checked={Boolean(checked)}
+      className={`guardian-switch ${checked ? 'is-on' : ''}`}
+      onClick={() => onToggle(!checked)}
+    >
+      <span className="guardian-switch-thumb" />
+    </button>
+  </div>
+);
+
+const Settings = ({
+  settings,
+  onUpdate,
+  todayIntention,
+  onOpenMorningModal,
+  onOpenShutdownModal,
+  guardianSettings,
+  onUpdateGuardian,
+  circadianState,
+  meetingActive,
+  micOrCamActive,
+}) => {
   const [isOpen, setIsOpen] = React.useState(false);
   const panelRef = useRef(null);
   const toggleRef = useRef(null);
@@ -83,9 +113,9 @@ const Settings = ({ settings, onUpdate, todayIntention, onOpenMorningModal }) =>
             />
           </div>
 
-          {/* Morning Intention */}
+          {/* Morning Intention & Evening Shutdown */}
           <div className="setting-group">
-            <div className="setting-label">晨間心向</div>
+            <div className="setting-label">每日儀式</div>
             <div className="morning-settings-row">
               <span
                 className="morning-settings-status"
@@ -93,16 +123,32 @@ const Settings = ({ settings, onUpdate, todayIntention, onOpenMorningModal }) =>
               >
                 {todayIntention ? todayIntention : '今日尚未設定'}
               </span>
-              <button
-                type="button"
-                className="morning-settings-btn"
-                onClick={() => {
-                  setIsOpen(false);
-                  if (onOpenMorningModal) onOpenMorningModal();
-                }}
-              >
-                {todayIntention ? '修改心向' : '設定心向'}
-              </button>
+              <div className="ritual-btn-group">
+                <button
+                  type="button"
+                  className="morning-settings-btn"
+                  onClick={() => {
+                    toggleRef.current?.focus();
+                    setIsOpen(false);
+                    if (onOpenMorningModal) onOpenMorningModal();
+                  }}
+                >
+                  {todayIntention ? '修改心向' : '設定心向'}
+                </button>
+                {onOpenShutdownModal && (
+                  <button
+                    type="button"
+                    className="morning-settings-btn secondary"
+                    onClick={() => {
+                      toggleRef.current?.focus();
+                      setIsOpen(false);
+                      onOpenShutdownModal();
+                    }}
+                  >
+                    收工
+                  </button>
+                )}
+              </div>
             </div>
           </div>
 
@@ -155,9 +201,105 @@ const Settings = ({ settings, onUpdate, todayIntention, onOpenMorningModal }) =>
             ))}
           </div>
 
+          {guardianSettings && onUpdateGuardian && (
+            <div className="setting-group guardian-section">
+              <div className="setting-label">
+                守護與作息
+                {circadianState?.label ? ` · ${circadianState.label}` : ''}
+              </div>
+
+              <ToggleRow
+                id="toggle-circadian"
+                label="日落退色與強制黑白"
+                desc="無需啟動計時，到點自動守護"
+                checked={guardianSettings.circadianEnabled}
+                onToggle={(v) => onUpdateGuardian('circadianEnabled', v)}
+              />
+
+              {guardianSettings.circadianEnabled && (
+                <div className="time-range-row">
+                  <label className="time-field">
+                    <span className="time-field-label">開始退色</span>
+                    <input
+                      type="time"
+                      className="time-input"
+                      aria-label="開始日落退色時間"
+                      value={guardianSettings.windDownStart}
+                      onChange={(e) => onUpdateGuardian('windDownStart', e.target.value)}
+                    />
+                  </label>
+                  <label className="time-field">
+                    <span className="time-field-label">強制黑白</span>
+                    <input
+                      type="time"
+                      className="time-input"
+                      aria-label="強制電腦黑白時間"
+                      value={guardianSettings.grayscaleAt}
+                      onChange={(e) => onUpdateGuardian('grayscaleAt', e.target.value)}
+                    />
+                  </label>
+                </div>
+              )}
+
+              <ToggleRow
+                id="toggle-flux-warmth"
+                label="內建日落暖光（取代 f.lux）"
+                desc="18:00 起減藍光，黑白時保持純淨無偏黃"
+                checked={guardianSettings.fluxWarmthEnabled}
+                onToggle={(v) => onUpdateGuardian('fluxWarmthEnabled', v)}
+              />
+
+              <ToggleRow
+                id="toggle-lunch-gray"
+                label="午休黑白時段 (12:10–13:00)"
+                desc="中午暫離螢幕吃飯休息"
+                checked={guardianSettings.lunchGrayscaleEnabled}
+                onToggle={(v) => onUpdateGuardian('lunchGrayscaleEnabled', v)}
+              />
+
+              <ToggleRow
+                id="toggle-smart-rest"
+                label="智慧休息監督"
+                desc="休息時若持續打字滑鼠，畫面自動轉黑白"
+                checked={guardianSettings.smartRestEnabled}
+                onToggle={(v) => onUpdateGuardian('smartRestEnabled', v)}
+              />
+
+              <ToggleRow
+                id="toggle-meeting-manual"
+                label="會議勿擾模式"
+                desc={
+                  micOrCamActive
+                    ? '偵測到麥克風／鏡頭使用中，已自動暫緩干擾'
+                    : meetingActive
+                      ? '會議守護已開啟'
+                      : '暫緩變色與休息覆蓋窗'
+                }
+                checked={guardianSettings.meetingManualMode}
+                onToggle={(v) => onUpdateGuardian('meetingManualMode', v)}
+              />
+
+              <ToggleRow
+                id="toggle-meeting-auto"
+                label="自動偵測會議（麥克風／鏡頭）"
+                desc="通話時自動保護簡報畫面"
+                checked={guardianSettings.meetingAutoDetect}
+                onToggle={(v) => onUpdateGuardian('meetingAutoDetect', v)}
+              />
+
+              <ToggleRow
+                id="toggle-sedentary-radar"
+                label="無意識久坐雷達"
+                desc={`未開計時連續用電腦 ${guardianSettings.sedentaryLimitMinutes} 分鐘時輕聲提醒`}
+                checked={guardianSettings.sedentaryRadarEnabled}
+                onToggle={(v) => onUpdateGuardian('sedentaryRadarEnabled', v)}
+              />
+            </div>
+          )}
+
           <div className="setting-info">
             <SparkleIcon size={11} className="info-icon" />
-            <span>專注結束後會自動開始休息，螢幕邊緣亮起柔和光暈</span>
+            <span>每累積 20 分鐘專注觸發護眼遠眺，島嶼模式按住 Alt+Ctrl 可滑鼠穿透</span>
           </div>
         </div>
       )}

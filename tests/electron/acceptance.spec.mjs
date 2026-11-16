@@ -328,3 +328,173 @@ test('today sheet opens from the progress dots, summarises the week, traps focus
   await expect(sheet).toBeHidden();
   await expect(opener).toBeFocused();
 });
+
+async function jumpToLocalTime(hour, minute) {
+  await page.evaluate(({ h, m }) => {
+    window.__qaNow ??= Date.now.bind(Date);
+    const current = new Date(Date.now());
+    const target = new Date(current.getFullYear(), current.getMonth(), current.getDate(), h, m, 0, 0);
+    if (target.getTime() <= Date.now()) {
+      target.setDate(target.getDate() + 1);
+    }
+    window.__qaOffset = target.getTime() - window.__qaNow();
+    Date.now = () => window.__qaNow() + window.__qaOffset;
+  }, { h: hour, m: minute });
+  await page.waitForTimeout(1150);
+}
+
+test('circadian wind-down from 23:00, forced grayscale at 00:10 without starting timer, and meeting shield', async () => {
+  await expect(timer()).toHaveAttribute('data-active', 'false');
+
+  await jumpToLocalTime(23, 35);
+  await expect.poll(async () => (await page.evaluate(() => window.electronAPI.getSystemTelemetry())).colorState)
+    .toMatchObject({ phase: 'wind-down', saturation: 0.5 });
+
+  await jumpToLocalTime(0, 15);
+  await expect.poll(async () => (await page.evaluate(() => window.electronAPI.getSystemTelemetry())).colorState)
+    .toMatchObject({ phase: 'midnight-grayscale', saturation: 0 });
+  await capture('circadian-grayscale');
+
+  // Manual meeting shield suppresses forced grayscale immediately
+  await page.locator('.meeting-shield-btn').click();
+  await expect.poll(async () => (await page.evaluate(() => window.electronAPI.getSystemTelemetry())).colorState)
+    .toMatchObject({ phase: 'meeting-shield', saturation: 1 });
+  await page.locator('.meeting-shield-btn').click();
+  await expect.poll(async () => (await page.evaluate(() => window.electronAPI.getSystemTelemetry())).colorState)
+    .toMatchObject({ phase: 'midnight-grayscale', saturation: 0 });
+
+  // Automatic Windows mic/cam detection also activates meeting shield
+  await page.evaluate(() => window.electronAPI.setQaTelemetryOverride({ micOrCamActive: true }));
+  await expect.poll(async () => (await page.evaluate(() => window.electronAPI.getSystemTelemetry())).colorState)
+    .toMatchObject({ phase: 'meeting-shield', saturation: 1 });
+  await page.evaluate(() => window.electronAPI.setQaTelemetryOverride(null));
+});
+
+test('one-tap +3m grace buffer and smart rest enforcement grayscale with meeting override', async () => {
+  await jumpToLocalTime(14, 0);
+  await start();
+  await jump(23 * 60000);
+
+  const graceBtn = page.locator('.grace-extend-btn');
+  await expect(graceBtn).toBeVisible();
+  await graceBtn.click();
+  await expect(graceBtn).toBeHidden();
+  await expect(page.locator('.time')).toHaveText(/^0[45]:/);
+
+  await jump(5 * 60000 + 3000);
+  await expect(timer()).toHaveAttribute('data-mode', 'shortBreak');
+  await expect(timer()).toHaveAttribute('data-active', 'true');
+  expect(await page.evaluate(() => Object.values(JSON.parse(localStorage.getItem('zen-garden-stats'))))).toEqual([1]);
+
+  // Simulated continuous user input during break triggers Smart Rest Enforcement grayscale, then strict overlay at 55s
+  await page.evaluate(() => window.electronAPI.setQaTelemetryOverride({ idleSeconds: 1 }));
+  await jump(30000);
+  await expect.poll(async () => (await page.evaluate(() => window.electronAPI.getSystemTelemetry())).colorState)
+    .toMatchObject({ phase: 'break-enforcement', saturation: 0 });
+  await jump(30000);
+  await expect.poll(async () => (await windows()).filter(w => w.url.includes('overlay')).length).toBe(1);
+
+  // If a meeting starts, Smart Rest Enforcement closes the strict overlay and restores normal color
+  await page.evaluate(() => window.electronAPI.setQaTelemetryOverride({ idleSeconds: 1, micOrCamActive: true }));
+  await expect.poll(async () => (await page.evaluate(() => window.electronAPI.getSystemTelemetry())).colorState)
+    .toMatchObject({ phase: 'meeting-shield', saturation: 1 });
+  await expect.poll(async () => (await windows()).filter(w => w.url.includes('overlay')).length).toBe(0);
+  await page.evaluate(() => window.electronAPI.setQaTelemetryOverride(null));
+
+  // Finish break, complete a 2nd focus, use +3m grace in early break and verify stats stay [2] (no double count)
+  await jump(5 * 60000 + 1000);
+  await expect(page.locator('.break-done-btn')).toBeVisible();
+  await page.locator('.break-done-btn').click();
+  await jump(25 * 60000 + 1000);
+  await expect(timer()).toHaveAttribute('data-mode', 'shortBreak');
+  expect(await page.evaluate(() => Object.values(JSON.parse(localStorage.getItem('zen-garden-stats'))))).toEqual([2]);
+
+  await expect(graceBtn).toBeVisible();
+  await graceBtn.click();
+  await expect(timer()).toHaveAttribute('data-mode', 'focus');
+  await jump(3 * 60000 + 2000);
+  await expect(timer()).toHaveAttribute('data-mode', 'shortBreak');
+  expect(await page.evaluate(() => Object.values(JSON.parse(localStorage.getItem('zen-garden-stats'))))).toEqual([2]);
+});
+
+test('cross-pomodoro cumulative eye timer triggers 20-20-20 reminder across two short focus sessions', async () => {
+  await page.getByRole('button', { name: '偏好設定', exact: true }).click();
+  await page.getByRole('slider', { name: '專注時段' }).fill('12');
+  await page.keyboard.press('Escape');
+
+  await start();
+  await jump(11 * 60000 + 58000);
+  expect((await windows()).filter(w => w.url.includes('eye-reminder'))).toHaveLength(0);
+
+  await jump(4000);
+  await expect(timer()).toHaveAttribute('data-mode', 'shortBreak');
+
+  // Cut break short and start second 12m focus -> cumulative 12 + 8 = 20m triggers reminder
+  await page.getByRole('tab', { name: '專注' }).click();
+  await start();
+  await jump(7 * 60000);
+  expect((await windows()).filter(w => w.url.includes('eye-reminder'))).toHaveLength(0);
+
+  await jump(65000);
+  await expect.poll(async () => (await windows()).filter(w => w.url.includes('eye-reminder')).length).toBe(1);
+});
+
+test('sedentary radar, evening shutdown ritual persistence, and island dodge & ghost pass-through', async () => {
+  await jumpToLocalTime(14, 0);
+
+  // Passive Sedentary Radar when timer is idle
+  await page.evaluate(() => window.electronAPI.setQaTelemetryOverride({ idleSeconds: 1 }));
+  await jump(46 * 60000);
+  const banner = page.locator('.sedentary-banner');
+  await expect(banner).toBeVisible();
+  await page.evaluate(axe.source);
+  const bannerAxe = await page.evaluate(() => window.axe.run(document, { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21aa'] } }));
+  await writeFile('artifacts/electron/axe-sedentary-banner.json', JSON.stringify(bannerAxe, null, 2));
+  expect(bannerAxe.violations, 'sedentary banner WCAG violations').toEqual([]);
+  await capture('sedentary-banner');
+  await page.getByRole('button', { name: '知道了' }).click();
+  await expect(banner).toBeHidden();
+  await page.evaluate(() => window.electronAPI.setQaTelemetryOverride(null));
+
+  // Morning intention -> Evening shutdown ritual closed loop
+  await page.locator('.morning-intention-badge').click();
+  await page.getByRole('button', { name: '平靜一點' }).click();
+  await page.getByRole('button', { name: '帶著這份心意出發' }).click();
+  await expect(page.getByRole('dialog')).toBeHidden({ timeout: 4000 });
+
+  await page.locator('.today-btn').click();
+  await page.locator('.shutdown-ritual-btn').click();
+  const shutdownDialog = page.getByRole('dialog', { name: '今天過得如何？' });
+  await expect(shutdownDialog).toBeVisible();
+  await page.evaluate(axe.source);
+  const shutdownAxe = await page.evaluate(() => window.axe.run(document, { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21aa'] } }));
+  await writeFile('artifacts/electron/axe-evening-shutdown.json', JSON.stringify(shutdownAxe, null, 2));
+  expect(shutdownAxe.violations, 'evening shutdown WCAG violations').toEqual([]);
+  await page.getByRole('button', { name: /穩步推進/ }).click();
+  await page.getByLabel('今日收工隨筆').fill('完成今日守護驗收');
+  await capture('evening-shutdown');
+  await page.getByRole('button', { name: '完成今日收工' }).click();
+  await expect(shutdownDialog).toBeHidden({ timeout: 4000 });
+
+  await page.locator('.today-btn').click();
+  await expect(page.locator('.sheet-ritual')).toContainText('平靜一點');
+  await expect(page.locator('.sheet-ritual')).toContainText('穩步推進');
+  await expect(page.locator('.sheet-ritual')).toContainText('完成今日守護驗收');
+  await page.keyboard.press('Escape');
+
+  // Island mode auto-dodge and ghost mouse pass-through
+  await page.locator('.island-btn').click();
+  await expect.poll(mainBounds).toMatchObject({ width: 248, height: 64 });
+  const beforeDodge = await mainBounds();
+  await page.locator('.compact-dodge').click();
+  await expect.poll(async () => {
+    const b = await mainBounds();
+    return b.x !== beforeDodge.x || b.y !== beforeDodge.y;
+  }).toBe(true);
+  await capture('island-dodged');
+
+  await page.evaluate(() => window.electronAPI.setIslandGhost(true));
+  await expect.poll(async () => (await page.evaluate(() => window.electronAPI.getSystemTelemetry())).islandGhost).toBe(true);
+  await page.evaluate(() => window.electronAPI.setIslandGhost(false));
+  await expect.poll(async () => (await page.evaluate(() => window.electronAPI.getSystemTelemetry())).islandGhost).toBe(false);
+});

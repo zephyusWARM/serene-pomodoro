@@ -3,12 +3,16 @@
 const isElectron = window.electronAPI?.isElectron || false;
 
 // Synthesize a soothing Tibetan singing bowl chime via Web Audio API
-export const playZenChime = () => {
+export const playZenChime = async () => {
     try {
+        if (navigator.mediaDevices?.enumerateDevices) {
+            const devices = await navigator.mediaDevices.enumerateDevices();
+            if (!devices.some((d) => d.kind === 'audiooutput')) return;
+        }
         const AudioContextClass = window.AudioContext || window.webkitAudioContext;
         if (!AudioContextClass) return;
         const ctx = new AudioContextClass();
-        if (ctx.state === 'suspended') ctx.resume();
+        if (ctx.state === 'suspended') await ctx.resume();
 
         const now = ctx.currentTime;
         // Harmonic frequencies of a sacred Tibetan meditation chime

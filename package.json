@@ -1,6 +1,6 @@
 {
   "name": "serene-guardian",
-  "version": "3.2.0",
+  "version": "3.3.0",
   "description": "A serene health guardian that breaks prolonged sitting and protects your eyes with the 20-20-20 rule",
   "author": "Your Name",
   "private": true,
@@ -71,7 +71,7 @@
           ]
         }
       ],
-      "icon": "electron/icon.png"
+      "icon": "electron/icon.ico"
     },
     "mac": {
       "target": "dmg",

@@ -228,12 +228,95 @@
 
 /* ── Timer stage ── */
 .timer-stage {
+  position: relative;
   flex: 1;
   min-height: 0;
   width: 100%;
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+.meeting-shield-btn.active {
+  color: var(--accent);
+  background: rgb(var(--accent-rgb) / 0.16);
+}
+
+.grace-extend-btn {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 25;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid rgb(var(--accent-rgb) / 0.45);
+  border-radius: 9999px;
+  background: rgb(var(--raised-rgb) / 0.94);
+  color: var(--ink);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+  transition: background 0.25s var(--ease), transform 0.25s var(--ease-spring);
+}
+
+.grace-extend-btn::after {
+  content: '';
+  position: absolute;
+  inset: -9px -4px;
+}
+
+.grace-extend-btn:hover {
+  background: rgb(var(--accent-rgb) / 0.24);
+  transform: scale(1.03);
+}
+
+.sedentary-banner {
+  position: fixed;
+  left: 14px;
+  right: 14px;
+  bottom: 12px;
+  z-index: 70;
+  padding: 10px 12px;
+  border-radius: 16px;
+  border: 1px solid var(--hairline);
+  background: rgb(var(--raised-rgb) / 0.98);
+  box-shadow: 0 14px 36px rgb(var(--shadow-rgb) / 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  -webkit-app-region: no-drag;
+}
+
+.sedentary-copy {
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--ink);
+  line-height: 1.4;
+}
+
+.sedentary-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.sedentary-btn {
+  height: 30px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 9999px;
+  background: var(--fill-2);
+  color: var(--ink);
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sedentary-btn.primary {
+  background: var(--ink);
+  color: var(--on-ink);
 }
 
 /* ── Ambient sounds: the selected one opens into a pill, the others stay icons ── */

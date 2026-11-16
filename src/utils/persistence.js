@@ -24,3 +24,109 @@ export function readStats(storage) {
   try { return normalizeStats(JSON.parse(storage.getItem('zen-garden-stats'))); }
   catch { return {}; }
 }
+
+export const GUARDIAN_SETTINGS_KEY = 'serene-guardian-settings';
+export const INTENTION_HISTORY_KEY = 'serene-intention-history';
+
+export const DEFAULT_GUARDIAN_SETTINGS = {
+  circadianEnabled: true,
+  fluxWarmthEnabled: true,
+  windDownStart: '23:00',
+  grayscaleAt: '00:10',
+  wakeTime: '06:00',
+  lunchGrayscaleEnabled: false,
+  lunchStart: '12:10',
+  lunchEnd: '13:00',
+  smartRestEnabled: true,
+  meetingAutoDetect: true,
+  meetingManualMode: false,
+  sedentaryRadarEnabled: true,
+  sedentaryLimitMinutes: 45,
+};
+
+const TIME_RE = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const REFLECTION_VALUES = new Set(['fulfilled', 'progressed', 'deferred']);
+
+export function normalizeGuardianSettings(value) {
+  const result = { ...DEFAULT_GUARDIAN_SETTINGS };
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return result;
+
+  for (const key of [
+    'circadianEnabled',
+    'fluxWarmthEnabled',
+    'lunchGrayscaleEnabled',
+    'smartRestEnabled',
+    'meetingAutoDetect',
+    'meetingManualMode',
+    'sedentaryRadarEnabled',
+  ]) {
+    if (typeof value[key] === 'boolean') result[key] = value[key];
+  }
+
+  for (const key of ['windDownStart', 'grayscaleAt', 'wakeTime', 'lunchStart', 'lunchEnd']) {
+    if (typeof value[key] === 'string' && TIME_RE.test(value[key])) {
+      result[key] = value[key];
+    }
+  }
+
+  if (
+    Number.isInteger(value.sedentaryLimitMinutes) &&
+    value.sedentaryLimitMinutes >= 15 &&
+    value.sedentaryLimitMinutes <= 120
+  ) {
+    result.sedentaryLimitMinutes = value.sedentaryLimitMinutes;
+  }
+
+  return result;
+}
+
+export function readGuardianSettings(storage) {
+  try {
+    return normalizeGuardianSettings(JSON.parse(storage.getItem(GUARDIAN_SETTINGS_KEY)));
+  } catch {
+    return { ...DEFAULT_GUARDIAN_SETTINGS };
+  }
+}
+
+export function normalizeIntentionHistory(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const result = {};
+  for (const [date, entry] of Object.entries(value)) {
+    if (!DATE_RE.test(date) || !entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const intention = typeof entry.intention === 'string' ? entry.intention.trim().slice(0, 40) : '';
+    const reflection = REFLECTION_VALUES.has(entry.reflection) ? entry.reflection : null;
+    const note = typeof entry.note === 'string' ? entry.note.trim().slice(0, 60) : '';
+    const updatedAt = Number.isFinite(entry.updatedAt) && entry.updatedAt >= 0 ? entry.updatedAt : 0;
+    if (intention || reflection || note) {
+      result[date] = { intention, reflection, note, updatedAt };
+    }
+  }
+  return result;
+}
+
+export function readIntentionHistory(storage) {
+  try {
+    return normalizeIntentionHistory(JSON.parse(storage.getItem(INTENTION_HISTORY_KEY)));
+  } catch {
+    return {};
+  }
+}
+
+export function writeIntentionEntry(storage, dateStr, patch) {
+  if (!DATE_RE.test(dateStr) || !patch || typeof patch !== 'object') return {};
+  const history = readIntentionHistory(storage);
+  const existing = history[dateStr] || { intention: '', reflection: null, note: '', updatedAt: 0 };
+  const merged = {
+    ...existing,
+    ...patch,
+    updatedAt: Number.isFinite(patch.updatedAt) ? patch.updatedAt : Date.now(),
+  };
+  const next = normalizeIntentionHistory({ ...history, [dateStr]: merged });
+  try {
+    storage.setItem(INTENTION_HISTORY_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage quota failures
+  }
+  return next;
+}

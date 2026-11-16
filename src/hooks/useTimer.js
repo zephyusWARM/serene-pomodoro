@@ -8,7 +8,8 @@ const getDurations = (d) => ({
     longBreak:  (d?.longBreakDuration  ?? 15) * 60 * 1000,
 });
 
-
+const EYE_REMINDER_THRESHOLD_MS = 20 * 60 * 1000;
+const GRACE_DURATION_MS = 3 * 60 * 1000;
 
 // Delay until the displayed mm:ss next changes (the display floors remaining time to whole
 // seconds). Ticking exactly on those boundaries flips the digits on time instead of up to one
@@ -19,6 +20,7 @@ const useTimer = (customDurations) => {
     const [mode, setMode] = useState('focus');
     const [isActive, setIsActive] = useState(false);
     const [remainingMs, setRemainingMs] = useState(() => getDurations(customDurations).focus);
+    const [sessionTotalMs, setSessionTotalMs] = useState(() => getDurations(customDurations).focus);
     const [isTransitioning, setIsTransitioning] = useState(false);
     const [cycleCount, setCycleCount] = useState(0); // completed focus sessions
 
@@ -30,8 +32,23 @@ const useTimer = (customDurations) => {
     const [skipCount, setSkipCount] = useState(0);
     const skipCountRef = useRef(0);
 
-    // 20-20-20 護眼提醒是否已在本輪觸發
-    const eyeReminderTriggeredRef = useRef(false);
+    // Cross-pomodoro cumulative focus eye-strain timer (triggers every 20m of focus until a break completes)
+    const cumulativeEyeMsRef = useRef(0);
+    const [cumulativeEyeMinutes, setCumulativeEyeMinutes] = useState(0);
+    const lastTrackedRemainingRef = useRef(remainingMs);
+    const meetingActiveRef = useRef(Boolean(customDurations?.meetingActive));
+    useEffect(() => {
+        meetingActiveRef.current = Boolean(customDurations?.meetingActive);
+    }, [customDurations?.meetingActive]);
+    const setMeetingProtected = useCallback((active) => {
+        meetingActiveRef.current = Boolean(active);
+    }, []);
+
+    // One-tap +3m grace buffer (max once per focus/break cycle)
+    const [graceUsedInCycle, setGraceUsedInCycle] = useState(false);
+    const graceUsedInCycleRef = useRef(false);
+    const isGraceFocusRef = useRef(false);
+    const [isGraceSession, setIsGraceSession] = useState(false);
 
     // Refs for accurate time tracking
     const startTimeRef = useRef(null);
@@ -77,13 +94,17 @@ const useTimer = (customDurations) => {
         const currentRem = remRef.current;
 
         // Did the slider for the CURRENT mode just get dragged?
-        if (oldDurations[mode] !== newDurations[mode]) {
+        if (oldDurations[mode] !== newDurations[mode] && !isGraceFocusRef.current) {
             if (!isActive) {
                 // If paused, just snap to the new total duration so they can immediately reflect their target
                 setRemainingMs(newDurations[mode]);
+                setSessionTotalMs(newDurations[mode]);
+                lastTrackedRemainingRef.current = newDurations[mode];
             } else if (currentRem > newDurations[mode]) {
                 // If running but they shrunk it below what's currently remaining, cap it immediately
                 setRemainingMs(newDurations[mode]);
+                setSessionTotalMs(newDurations[mode]);
+                lastTrackedRemainingRef.current = newDurations[mode];
                 // Re-sync the base elapsed calculation immediately so no jumps happen
                 startTimeRef.current = Date.now();
                 remainingAtStartRef.current = newDurations[mode];
@@ -116,8 +137,11 @@ const useTimer = (customDurations) => {
                 setCycleCount(prev => prev + 1);
             }
 
+            const nextDuration = durationsRef.current[nextMode];
             setMode(nextMode);
-            setRemainingMs(durationsRef.current[nextMode]);
+            setRemainingMs(nextDuration);
+            setSessionTotalMs(nextDuration);
+            lastTrackedRemainingRef.current = nextDuration;
             setIsTransitioning(false);
             setIsActive(true); // Auto-start the next timer
         }, 3000); // 3-second transition buffer
@@ -128,30 +152,47 @@ const useTimer = (customDurations) => {
         if (isActive) {
             startTimeRef.current = Date.now();
             remainingAtStartRef.current = remainingMs;
+            lastTrackedRemainingRef.current = remainingMs;
 
             const tick = () => {
                 const elapsed = Date.now() - startTimeRef.current;
                 const newRemaining = remainingAtStartRef.current - elapsed;
+                const currentMode = modeRef.current;
+
+                // Accumulate cross-pomodoro eye-focus time
+                if (currentMode === 'focus') {
+                    const trackedDelta = Math.max(
+                        0,
+                        lastTrackedRemainingRef.current - Math.max(0, newRemaining)
+                    );
+                    lastTrackedRemainingRef.current = Math.max(0, newRemaining);
+                    cumulativeEyeMsRef.current += trackedDelta;
+                }
 
                 if (newRemaining <= 0) {
                     intervalRef.current = null;
                     tickRef.current = null;
 
-                    const currentMode = modeRef.current;
-
                     if (currentMode === 'focus') {
-                        window.dispatchEvent(new Event('focus-session-completed'));
-                        triggerNotification('focus');
+                        const wasGraceFocus = isGraceFocusRef.current;
+                        if (wasGraceFocus) {
+                            isGraceFocusRef.current = false;
+                            setIsGraceSession(false);
+                        } else {
+                            window.dispatchEvent(new Event('focus-session-completed'));
+                            triggerNotification('focus');
+                        }
 
-                        // Reset eye reminder flag for next focus cycle
-                        eyeReminderTriggeredRef.current = false;
+                        // Increment cycle count only for real focus sessions
+                        const nextCycle = wasGraceFocus ? cycleCountRef.current : cycleCountRef.current + 1;
+                        if (!wasGraceFocus) {
+                            setCycleCount(nextCycle);
+                            cycleCountRef.current = nextCycle;
+                        }
 
-                        // Increment cycle count
-                        const nextCycle = cycleCountRef.current + 1;
-                        setCycleCount(nextCycle);
-                        cycleCountRef.current = nextCycle;
+                        setCumulativeEyeMinutes(Math.floor(cumulativeEyeMsRef.current / 60000));
 
-                        // Auto-switch to break (5 minutes default)
+                        // Auto-switch to break
                         const nextMode = computeNextMode('focus', nextCycle - 1);
                         const breakDuration = durationsRef.current[nextMode];
 
@@ -159,6 +200,8 @@ const useTimer = (customDurations) => {
                         modeRef.current = nextMode;
                         setRemainingMs(breakDuration);
                         remRef.current = breakDuration;
+                        setSessionTotalMs(breakDuration);
+                        lastTrackedRemainingRef.current = breakDuration;
                         setFocusEndState('none');
 
                         // Immediately trigger desktop screen perimeter gradient glow
@@ -166,10 +209,17 @@ const useTimer = (customDurations) => {
                             window.electronAPI.startBreakGlow({ mode: nextMode, durationMs: breakDuration });
                         }
 
-                        // Auto-start counting down the 5-minute break!
+                        // Auto-start counting down the break!
                         setIsActive(true);
                     } else {
-                        // Break ended → wait for user to personally click "繼續"
+                        // Break ended → eyes rested, reset cumulative eye timer & grace lock
+                        cumulativeEyeMsRef.current = 0;
+                        setCumulativeEyeMinutes(0);
+                        graceUsedInCycleRef.current = false;
+                        setGraceUsedInCycle(false);
+                        isGraceFocusRef.current = false;
+                        setIsGraceSession(false);
+
                         setRemainingMs(0);
                         remRef.current = 0;
                         setIsActive(false);
@@ -192,14 +242,14 @@ const useTimer = (customDurations) => {
                     remRef.current = newRemaining;
                     intervalRef.current = setTimeout(tick, msUntilNextSecond(newRemaining));
 
-                    // Remind after 20 minutes of focus, independent of configured duration.
-                    const currentMode = modeRef.current;
-                    if (currentMode === 'focus' && !eyeReminderTriggeredRef.current) {
-                        const totalFocus = durationsRef.current.focus;
-                        if (totalFocus - newRemaining >= 20 * 60 * 1000) {
-                            eyeReminderTriggeredRef.current = true;
-                            triggerEyeReminder();
+                    if (currentMode === 'focus') {
+                        if (cumulativeEyeMsRef.current >= EYE_REMINDER_THRESHOLD_MS) {
+                            cumulativeEyeMsRef.current %= EYE_REMINDER_THRESHOLD_MS;
+                            if (!meetingActiveRef.current) {
+                                triggerEyeReminder();
+                            }
                         }
+                        setCumulativeEyeMinutes(Math.floor(cumulativeEyeMsRef.current / 60000));
                     }
                 }
             };
@@ -213,7 +263,7 @@ const useTimer = (customDurations) => {
             if (intervalRef.current) clearTimeout(intervalRef.current);
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [isActive, mode, computeNextMode]);
+    }, [isActive, mode, isGraceSession, computeNextMode]);
 
     // Sleep-jump guard: detect when system wakes from sleep during active timing.
     // If a large time gap occurred (>30s) while the page was hidden, pause instead
@@ -228,16 +278,10 @@ const useTimer = (customDurations) => {
                 const now = Date.now();
                 const gap = now - lastTickTime;
                 if (gap > SLEEP_THRESHOLD_MS) {
-                    // Large time gap detected — likely woke from sleep
-                    // Pause the timer so the user can decide what to do
+                    // Large time gap detected — likely woke from sleep.
+                    // Preserve the last observed countdown instead of deducting sleep time.
                     setIsActive(false);
-                    // Recalculate remaining time based on what was left before sleep
-                    const elapsed = now - startTimeRef.current;
-                    const newRemaining = remainingAtStartRef.current - elapsed;
-                    if (newRemaining > 0) {
-                        setRemainingMs(newRemaining);
-                    }
-                    // Don't auto-complete; let the user resume or reset
+                    setRemainingMs(remRef.current);
                 }
             }
             lastTickTime = Date.now();
@@ -340,7 +384,12 @@ const useTimer = (customDurations) => {
 
     // User manually starts next focus after break is done
     const handleBreakDoneStart = useCallback(() => {
-        eyeReminderTriggeredRef.current = false;
+        cumulativeEyeMsRef.current = 0;
+        setCumulativeEyeMinutes(0);
+        graceUsedInCycleRef.current = false;
+        setGraceUsedInCycle(false);
+        isGraceFocusRef.current = false;
+        setIsGraceSession(false);
         setFocusEndState('none');
         if (window.electronAPI?.stopBreakGlow) {
             window.electronAPI.stopBreakGlow();
@@ -351,6 +400,8 @@ const useTimer = (customDurations) => {
         const focusDuration = durationsRef.current[nextMode];
         setRemainingMs(focusDuration);
         remRef.current = focusDuration;
+        setSessionTotalMs(focusDuration);
+        lastTrackedRemainingRef.current = focusDuration;
         setIsActive(true);
     }, []);
 
@@ -365,9 +416,56 @@ const useTimer = (customDurations) => {
     const minutes = Math.floor(remainingMs / 60000);
     const seconds = Math.floor((remainingMs % 60000) / 1000);
 
-    const totalDuration = durationsRef.current[mode];
+    const totalDuration = sessionTotalMs;
     // Clamp progress between 0 and 100 for safety under heavy rendering
-    const progress = Math.min(100, Math.max(0, ((totalDuration - remainingMs) / totalDuration) * 100));
+    const progress = totalDuration > 0
+        ? Math.min(100, Math.max(0, ((totalDuration - remainingMs) / totalDuration) * 100))
+        : 0;
+
+    const canUseGrace = !graceUsedInCycle && isActive && (
+        (mode === 'focus' && remainingMs <= GRACE_DURATION_MS && remainingMs > 0) ||
+        (mode !== 'focus' && cycleCount > 0 && (totalDuration - remainingMs) <= 60 * 1000)
+    );
+
+    const extendGraceThreeMinutes = useCallback(() => {
+        if (graceUsedInCycleRef.current) return false;
+        graceUsedInCycleRef.current = true;
+        setGraceUsedInCycle(true);
+
+        if (modeRef.current === 'focus') {
+            const exact = tickRef.current
+                ? Math.max(0, remainingAtStartRef.current - (Date.now() - startTimeRef.current))
+                : remRef.current;
+            const extended = exact + GRACE_DURATION_MS;
+            startTimeRef.current = Date.now();
+            remainingAtStartRef.current = extended;
+            lastTrackedRemainingRef.current = extended;
+            setRemainingMs(extended);
+            remRef.current = extended;
+            setSessionTotalMs((prev) => Math.max(prev + GRACE_DURATION_MS, extended));
+            if (tickRef.current) {
+                clearTimeout(intervalRef.current);
+                intervalRef.current = setTimeout(tickRef.current, msUntilNextSecond(extended));
+            }
+            return true;
+        }
+
+        // Currently in early break -> pause break glow and run a 3-minute grace focus without double-counting stats
+        if (window.electronAPI?.stopBreakGlow) {
+            window.electronAPI.stopBreakGlow();
+        }
+        isGraceFocusRef.current = true;
+        setIsGraceSession(true);
+        setFocusEndState('none');
+        setMode('focus');
+        modeRef.current = 'focus';
+        setRemainingMs(GRACE_DURATION_MS);
+        remRef.current = GRACE_DURATION_MS;
+        setSessionTotalMs(GRACE_DURATION_MS);
+        lastTrackedRemainingRef.current = GRACE_DURATION_MS;
+        setIsActive(true);
+        return true;
+    }, []);
 
     const startTimer  = useCallback(() => {
         if (focusEndState === 'break-done') {
@@ -398,6 +496,12 @@ const useTimer = (customDurations) => {
         // never gives time back and the ring does not step backwards.
         if (tickRef.current) {
             const exact = remainingAtStartRef.current - (Date.now() - startTimeRef.current);
+            if (modeRef.current === 'focus') {
+                const delta = Math.max(0, lastTrackedRemainingRef.current - Math.max(0, exact));
+                cumulativeEyeMsRef.current += delta;
+                lastTrackedRemainingRef.current = Math.max(0, exact);
+                setCumulativeEyeMinutes(Math.floor(cumulativeEyeMsRef.current / 60000));
+            }
             if (exact > 0) {
                 setRemainingMs(exact);
                 remRef.current = exact;
@@ -408,7 +512,12 @@ const useTimer = (customDurations) => {
     }, []);
 
     const resetTimer  = useCallback(() => {
-        eyeReminderTriggeredRef.current = false;
+        cumulativeEyeMsRef.current = 0;
+        setCumulativeEyeMinutes(0);
+        graceUsedInCycleRef.current = false;
+        setGraceUsedInCycle(false);
+        isGraceFocusRef.current = false;
+        setIsGraceSession(false);
         // Cancel any ongoing transition
         if (transitionTimeoutRef.current) {
             clearTimeout(transitionTimeoutRef.current);
@@ -420,6 +529,8 @@ const useTimer = (customDurations) => {
         const resetDuration = durationsRef.current[mode];
         setRemainingMs(resetDuration);
         remRef.current = resetDuration;
+        setSessionTotalMs(resetDuration);
+        lastTrackedRemainingRef.current = resetDuration;
         // Stop break glow if resetting
         if (window.electronAPI?.stopBreakGlow) {
             window.electronAPI.stopBreakGlow();
@@ -427,7 +538,8 @@ const useTimer = (customDurations) => {
     }, [mode, dismissFocusEnd]);
 
     const changeMode = useCallback((newMode) => {
-        eyeReminderTriggeredRef.current = false;
+        isGraceFocusRef.current = false;
+        setIsGraceSession(false);
         // Cancel any ongoing transition
         if (transitionTimeoutRef.current) {
             clearTimeout(transitionTimeoutRef.current);
@@ -441,6 +553,8 @@ const useTimer = (customDurations) => {
         const newDuration = durationsRef.current[newMode];
         setRemainingMs(newDuration);
         remRef.current = newDuration;
+        setSessionTotalMs(newDuration);
+        lastTrackedRemainingRef.current = newDuration;
         // Stop break glow if switching modes manually
         if (window.electronAPI?.stopBreakGlow) {
             window.electronAPI.stopBreakGlow();
@@ -458,8 +572,14 @@ const useTimer = (customDurations) => {
         handleChooseWait,
         handleRestComplete,
         handleBreakDoneStart,
-        // 漸進式提醒
+        // 漸進式提醒與新守護機制
         skipCount,
+        cumulativeEyeMinutes,
+        canUseGrace,
+        graceUsedInCycle,
+        isGraceSession,
+        extendGraceThreeMinutes,
+        setMeetingProtected,
     };
 };
 

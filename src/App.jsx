@@ -6,12 +6,14 @@ import AmbientPlayer from './components/AmbientPlayer';
 import FocusEndPrompt from './components/FocusEndPrompt';
 import RestOverlay from './components/RestOverlay';
 import MorningIntentionModal from './components/MorningIntentionModal';
+import EveningShutdownModal from './components/EveningShutdownModal';
 import CompactBar from './components/CompactBar';
 import TodaySheet from './components/TodaySheet';
 import useTimer from './hooks/useTimer';
 import useSettings from './hooks/useSettings';
 import useStats from './hooks/useStats';
 import useMorningIntention from './hooks/useMorningIntention';
+import useGuardian from './hooks/useGuardian';
 import useDialogFocus from './hooks/useDialogFocus';
 import { requestNotificationPermission } from './utils/notifications';
 import './App.css';
@@ -28,6 +30,7 @@ import {
   SparkleIcon,
   TrayIcon,
   IslandIcon,
+  ShieldIcon,
 } from './components/Icons';
 
 const AMBIENT_ITEMS = [
@@ -62,7 +65,30 @@ function App() {
     handleChooseWait,
     handleRestComplete,
     handleBreakDoneStart,
+    // Cumulative eye & +3m grace
+    cumulativeEyeMinutes,
+    canUseGrace,
+    isGraceSession,
+    extendGraceThreeMinutes,
+    setMeetingProtected,
   } = useTimer(settings);
+
+  const {
+    guardianSettings,
+    updateGuardianSetting,
+    toggleMeetingManual,
+    meetingActive,
+    micOrCamActive,
+    circadianState,
+    smartRestEnforced,
+    sedentaryAlertVisible,
+    sedentaryMinutes,
+    dismissSedentaryAlert,
+  } = useGuardian({ isTimerActive: isActive, mode });
+
+  useEffect(() => {
+    setMeetingProtected(meetingActive);
+  }, [meetingActive, setMeetingProtected]);
 
   const { todayFocusCount, recordFocusSession } = useStats();
 
@@ -75,6 +101,7 @@ function App() {
   } = useMorningIntention({ isFocusActive: isActive && mode === 'focus' });
 
   const [showToday, setShowToday] = useState(false);
+  const [showShutdownModal, setShowShutdownModal] = useState(false);
   const [compact, setCompact] = useState(false);
   const [switching, setSwitching] = useState(false);
   const switchingRef = useRef(false);
@@ -101,8 +128,8 @@ function App() {
     }
   }, []);
 
-  // Anything that needs the full widget (break finished, morning intention) pulls it out of the island.
-  const needsFullWidget = showMorningModal || focusEndState === 'break-done';
+  // Anything that needs the full widget (break finished, morning intention, shutdown ritual) pulls it out of the island.
+  const needsFullWidget = showMorningModal || showShutdownModal || focusEndState === 'break-done';
   useEffect(() => {
     if (compact && needsFullWidget) switchCompact(false);
   }, [compact, needsFullWidget, switchCompact]);
@@ -126,7 +153,7 @@ function App() {
   useEffect(() => { handleRestCompleteRef.current = handleRestComplete; }, [handleRestComplete]);
   useEffect(() => { handleChooseWaitRef.current = handleChooseWait; }, [handleChooseWait]);
 
-  // Sync timer and intention status to Electron Tray
+  // Sync timer, intention and meeting status to Electron Tray
   useEffect(() => {
     if (!window.electronAPI?.updateTrayStatus) return;
     const timeText = `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
@@ -135,17 +162,23 @@ function App() {
       mode,
       isRunning: isActive,
       intentionText: todayIntention,
+      meetingManualMode: guardianSettings.meetingManualMode,
     });
-  }, [minutes, seconds, mode, isActive, todayIntention]);
+  }, [minutes, seconds, mode, isActive, todayIntention, guardianSettings.meetingManualMode]);
 
-  // Sync break countdown to Electron perimeter break glow
+  // Sync break countdown & smart-rest warning to Electron perimeter break glow
   useEffect(() => {
     if (mode !== 'focus' && isActive && window.electronAPI?.updateBreakGlow) {
       const timeText = `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
       const percent = totalDuration > 0 ? (totalDuration - remainingMs) / totalDuration : 0;
-      window.electronAPI.updateBreakGlow({ timeText, percent, mode });
+      window.electronAPI.updateBreakGlow({
+        timeText,
+        percent,
+        mode,
+        warning: smartRestEnforced,
+      });
     }
-  }, [minutes, seconds, mode, isActive, totalDuration, remainingMs]);
+  }, [minutes, seconds, mode, isActive, totalDuration, remainingMs, smartRestEnforced]);
 
   // Tray action listener
   useEffect(() => {
@@ -160,6 +193,8 @@ function App() {
         }
       } else if (action === 'reset') {
         resetTimer();
+      } else if (action === 'toggle-meeting') {
+        toggleMeetingManual();
       }
     });
 
@@ -171,13 +206,13 @@ function App() {
       if (typeof cleanupTrayAction === 'function') cleanupTrayAction();
       if (typeof cleanupMorningModal === 'function') cleanupMorningModal();
     };
-  }, [isActive, startTimer, pauseTimer, resetTimer, openModalManual]);
+  }, [isActive, startTimer, pauseTimer, resetTimer, openModalManual, toggleMeetingManual]);
 
-  // Global Keyboard Shortcuts (Space: Start/Pause/Continue, R: Reset, M: Cycle Mode, I: Island)
+  // Global Keyboard Shortcuts (Space: Start/Pause/Continue, R: Reset, M: Cycle Mode, I: Island, G: +3m Grace, D: Dodge)
   useEffect(() => {
     const handleKeyDown = (e) => {
       if (e.defaultPrevented || e.repeat || e.ctrlKey || e.altKey || e.metaKey) return;
-      if (showMorningModal && focusEndState !== 'break-done') return;
+      if ((showMorningModal || showShutdownModal || showToday) && focusEndState !== 'break-done') return;
       const activeEl = document.activeElement;
       if (
         activeEl &&
@@ -212,6 +247,12 @@ function App() {
         const currentIdx = modes.indexOf(mode);
         const next = modes[(currentIdx + 1) % modes.length];
         changeMode(next);
+      } else if ((e.key === 'g' || e.key === 'G') && canUseGrace && !isTransitioning) {
+        e.preventDefault();
+        extendGraceThreeMinutes();
+      } else if ((e.key === 'd' || e.key === 'D') && compact) {
+        e.preventDefault();
+        window.electronAPI?.dodgeIsland?.();
       } else if ((e.key === 'i' || e.key === 'I') && canCompact && !needsFullWidget && !showToday) {
         e.preventDefault();
         switchCompact(!compact);
@@ -220,7 +261,26 @@ function App() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isActive, mode, focusEndState, showMorningModal, handleBreakDoneStart, startTimer, pauseTimer, resetTimer, changeMode, canCompact, compact, needsFullWidget, showToday, switchCompact]);
+  }, [
+    isActive,
+    mode,
+    focusEndState,
+    showMorningModal,
+    showShutdownModal,
+    handleBreakDoneStart,
+    startTimer,
+    pauseTimer,
+    resetTimer,
+    changeMode,
+    canCompact,
+    compact,
+    needsFullWidget,
+    showToday,
+    switchCompact,
+    canUseGrace,
+    isTransitioning,
+    extendGraceThreeMinutes,
+  ]);
 
   const handleHideToTray = () => {
     if (window.electronAPI?.hideWindow) window.electronAPI.hideWindow();
@@ -254,12 +314,26 @@ function App() {
     ? Math.min(1, Math.max(0, (totalDuration - remainingMs) / totalDuration))
     : 0;
 
+  let guardianHint = '';
+  if (mode === 'focus') {
+    if (isGraceSession) {
+      guardianHint = '收尾緩衝 3 分鐘';
+    } else if (meetingActive) {
+      guardianHint = micOrCamActive ? '麥克風使用中 · 會議守護' : '會議守護中 · 已暫緩干擾';
+    } else if (circadianState.phase !== 'day') {
+      guardianHint = circadianState.label;
+    } else if (cumulativeEyeMinutes > 0) {
+      guardianHint = `用眼累積 ${cumulativeEyeMinutes}/20m`;
+    }
+  }
+
   return (
     <div
       className="app"
       data-mode={mode}
       data-compact={compact ? 'true' : 'false'}
       data-switching={switching ? 'true' : 'false'}
+      data-circadian-phase={circadianState.phase}
       style={{ '--progress': progress.toFixed(4) }}
     >
       {/* ── Ambient colour field: one scene of light per mode, crossfaded (drawn in CSS) ── */}
@@ -333,11 +407,20 @@ function App() {
         onDismiss={dismissForToday}
       />
 
+      {/* ── Evening Shutdown Ritual Modal ── */}
+      <EveningShutdownModal
+        visible={showShutdownModal && focusEndState !== 'break-done'}
+        todayIntention={todayIntention}
+        todayCount={todayFocusCount}
+        onClose={() => setShowShutdownModal(false)}
+      />
+
       {/* ── Today / this week ── */}
       <TodaySheet
         visible={showToday && !compact}
         todayCount={todayFocusCount}
         onClose={() => setShowToday(false)}
+        onOpenShutdown={() => setShowShutdownModal(true)}
       />
 
       {compact ? (
@@ -351,10 +434,11 @@ function App() {
           isTransitioning={isTransitioning}
           onToggle={isActive ? pauseTimer : startTimer}
           onExpand={() => switchCompact(false)}
+          onDodge={() => window.electronAPI?.dodgeIsland?.()}
         />
       ) : (
         /* ── Content layer ── */
-        <div className="app-content" inert={showMorningModal || focusEndState === 'break-done' || showToday}>
+        <div className="app-content" inert={showMorningModal || showShutdownModal || focusEndState === 'break-done' || showToday}>
 
           {/* Title Bar */}
           <div className="title-bar">
@@ -364,7 +448,23 @@ function App() {
                 onUpdate={updateSetting}
                 todayIntention={todayIntention}
                 onOpenMorningModal={openModalManual}
+                onOpenShutdownModal={() => setShowShutdownModal(true)}
+                guardianSettings={guardianSettings}
+                onUpdateGuardian={updateGuardianSetting}
+                circadianState={circadianState}
+                meetingActive={meetingActive}
+                micOrCamActive={micOrCamActive}
               />
+              <button
+                type="button"
+                className={`icon-btn meeting-shield-btn${meetingActive ? ' active' : ''}`}
+                onClick={toggleMeetingManual}
+                aria-pressed={meetingActive}
+                aria-label="會議勿擾模式"
+                title={meetingActive ? '會議守護中：點擊關閉勿擾' : '開啟會議勿擾（暫緩變色與干擾）'}
+              >
+                <ShieldIcon size={16} />
+              </button>
             </div>
             <div className="title-center">
               <p className="app-title">{settings.taskName || 'Serene Guardian'}</p>
@@ -423,7 +523,18 @@ function App() {
               isActive={isActive}
               totalDuration={totalDuration}
               remainingMs={remainingMs}
+              guardianHint={guardianHint}
             />
+            {canUseGrace && !isTransitioning && focusEndState === 'none' && (
+              <button
+                type="button"
+                className="grace-extend-btn"
+                onClick={extendGraceThreeMinutes}
+                title="延長 3 分鐘收尾（每輪限一次，快捷鍵 G）"
+              >
+                +3 分鐘收尾
+              </button>
+            )}
           </div>
 
           {/* Bottom Controls */}
@@ -473,6 +584,34 @@ function App() {
             </span>
             <span className="today-count" aria-hidden="true">今日 {todayFocusCount}</span>
           </button>
+
+          {/* Passive Sedentary Radar Banner */}
+          {sedentaryAlertVisible && !isActive && (
+            <div className="sedentary-banner" role="status" aria-live="polite">
+              <div className="sedentary-copy">
+                已連續用電腦 {Math.max(guardianSettings.sedentaryLimitMinutes, sedentaryMinutes)} 分鐘，起身活動一下？
+              </div>
+              <div className="sedentary-actions">
+                <button
+                  type="button"
+                  className="sedentary-btn primary"
+                  onClick={() => {
+                    dismissSedentaryAlert();
+                    startTimer();
+                  }}
+                >
+                  開始專注
+                </button>
+                <button
+                  type="button"
+                  className="sedentary-btn"
+                  onClick={dismissSedentaryAlert}
+                >
+                  知道了
+                </button>
+              </div>
+            </div>
+          )}
 
         </div>
       )}

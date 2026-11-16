@@ -268,6 +268,20 @@ export const CheckIcon = ({ size = 28, className = '' }) => (
   </svg>
 );
 
+export const DodgeIcon = ({ size = 15, className = '' }) => (
+  <svg width={size} height={size} {...lineProps} className={`svg-icon ${className}`}>
+    <path d="M5 9l-3 3 3 3" />
+    <path d="M19 9l3 3-3 3" />
+    <path d="M2 12h20" />
+  </svg>
+);
+
+export const ShieldIcon = ({ size = 16, className = '' }) => (
+  <svg width={size} height={size} {...lineProps} className={`svg-icon ${className}`}>
+    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+  </svg>
+);
+
 export const MiniEqualizer = () => (
   <span className="mini-equalizer">
     <span className="bar bar-1" />

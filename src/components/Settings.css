@@ -16,8 +16,11 @@
   position: absolute;
   top: 44px;
   left: 0;
-  width: 276px;
-  background: rgb(var(--raised-rgb) / 0.94);
+  width: 284px;
+  max-height: 412px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: rgb(var(--raised-rgb) / 0.96);
   border: 1px solid var(--hairline);
   border-radius: 20px;
   padding: 16px 16px 14px;
@@ -200,9 +203,124 @@
 }
 
 /* ── Footnote ── */
+.ritual-btn-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.morning-settings-btn.secondary {
+  background: var(--fill-1);
+  color: var(--ink-2);
+}
+
+.guardian-section {
+  border-top: 1px solid var(--hairline);
+  padding-top: 12px;
+  gap: 10px;
+}
+
+.guardian-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.guardian-toggle-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.guardian-toggle-label {
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.guardian-toggle-desc {
+  font-size: 0.6875rem;
+  color: var(--ink-2);
+  line-height: 1.35;
+}
+
+.guardian-switch {
+  position: relative;
+  flex-shrink: 0;
+  width: 40px;
+  height: 22px;
+  padding: 2px;
+  border: 1px solid var(--hairline);
+  border-radius: 9999px;
+  background: var(--fill-2);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  transition: background 0.25s var(--ease), border-color 0.25s var(--ease);
+}
+
+.guardian-switch::after {
+  content: '';
+  position: absolute;
+  inset: -11px -2px;
+}
+
+.guardian-switch.is-on {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.guardian-switch-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--ink);
+  transform: translateX(0);
+  transition: transform 0.25s var(--ease-spring), background 0.25s var(--ease);
+}
+
+.guardian-switch.is-on .guardian-switch-thumb {
+  transform: translateX(18px);
+  background: var(--on-ink);
+}
+
+.time-range-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.time-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.time-field-label {
+  font-size: 0.6875rem;
+  color: var(--ink-2);
+}
+
+.time-input {
+  width: 100%;
+  height: 32px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid var(--hairline);
+  background: var(--fill-1);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 0.8125rem;
+  color-scheme: dark;
+}
+
 .setting-info {
   font-size: 0.75rem;
-  color: var(--ink-3);
+  color: var(--ink-2);
   line-height: 1.5;
   border-top: 1px solid var(--hairline);
   padding-top: 12px;
@@ -212,7 +330,7 @@
 }
 
 .info-icon {
-  color: var(--ink-3);
+  color: var(--ink-2);
   flex-shrink: 0;
   margin-top: 4px;
 }

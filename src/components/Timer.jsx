@@ -45,7 +45,7 @@ const getRandomQuote = (excludeIndex) => {
   return idx;
 };
 
-const Timer = ({ minutes, seconds, mode, isActive, totalDuration, remainingMs }) => {
+const Timer = ({ minutes, seconds, mode, isActive, totalDuration, remainingMs, guardianHint = '' }) => {
   const minStr = String(minutes).padStart(2, '0');
   const secStr = String(seconds).padStart(2, '0');
 
@@ -217,12 +217,16 @@ const Timer = ({ minutes, seconds, mode, isActive, totalDuration, remainingMs })
           <span className={`time-colon ${isActive ? 'is-pulsing' : ''}`}>:</span>
           <span className="time-digits">{secStr}</span>
         </div>
-        {mode !== 'focus' && (
+        {mode !== 'focus' ? (
           <div className={`break-quote quote-${fadeState}`} key={quoteIndex}>
             <div className="quote-main">{quote.main}</div>
             <div className="quote-sub">{quote.sub}</div>
           </div>
-        )}
+        ) : guardianHint ? (
+          <div className="timer-guardian-hint" aria-live="polite">
+            {guardianHint}
+          </div>
+        ) : null}
       </div>
     </div>
   );

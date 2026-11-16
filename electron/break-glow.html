@@ -22,6 +22,7 @@
         }
 
         :root[data-mode="longBreak"] { --accent-rgb: 190 166 235; }
+        :root[data-warning="true"] { --accent-rgb: 245 166 105; }
 
         * {
             margin: 0;
@@ -137,14 +138,16 @@
     <div class="status-container">
         <div class="status-pill">
             <span class="status-dot"></span>
-            <span>靜謐休息中</span>
+            <span id="statusTitle">靜謐休息中</span>
             <span class="time-badge" id="timeText">05:00</span>
-            <span class="status-hint">放鬆雙眼與肩頸</span>
+            <span class="status-hint" id="statusHint">放鬆雙眼與肩頸</span>
         </div>
     </div>
 
     <script>
         const timeEl = document.getElementById('timeText');
+        const statusTitleEl = document.getElementById('statusTitle');
+        const statusHintEl = document.getElementById('statusHint');
 
         // Listen for timer updates from Electron main process
         if (window.glowAPI?.onTick) {
@@ -154,6 +157,13 @@
                 }
                 if (data && data.mode) {
                     document.documentElement.dataset.mode = data.mode;
+                }
+                if (data && typeof data.warning === 'boolean') {
+                    document.documentElement.dataset.warning = data.warning ? 'true' : 'false';
+                    statusTitleEl.textContent = data.warning ? '請暫停操作' : '靜謐休息中';
+                    statusHintEl.textContent = data.warning
+                        ? '偵測到仍在操作，已轉為護眼黑白'
+                        : '放鬆雙眼與肩頸';
                 }
             });
         }

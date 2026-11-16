@@ -88,7 +88,28 @@
   display: flex;
   flex-direction: column;
   align-items: center;
+}
+
+.week-day-btn {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
   gap: 6px;
+  border: 0;
+  border-radius: 10px;
+  padding: 2px 0;
+  background: transparent;
+  cursor: pointer;
+  transition: background 0.2s var(--ease);
+}
+
+.week-day-btn:hover {
+  background: var(--fill-1);
+}
+
+.week-day.selected .week-day-btn {
+  background: var(--fill-1);
 }
 
 .week-count {
@@ -146,10 +167,17 @@
   font-weight: 600;
 }
 
-.sheet-today {
+.sheet-today-row {
   margin-top: 14px;
   padding-top: 12px;
   border-top: 1px solid var(--hairline);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.sheet-today {
   font-size: 0.8125rem;
   color: var(--ink-2);
 }
@@ -157,4 +185,55 @@
 .sheet-today-count {
   color: var(--ink);
   font-weight: 600;
+}
+
+.shutdown-ritual-btn {
+  position: relative;
+  height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 9999px;
+  background: var(--fill-2);
+  color: var(--ink);
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.25s var(--ease), transform 0.25s var(--ease-spring);
+}
+
+.shutdown-ritual-btn::after {
+  content: '';
+  position: absolute;
+  inset: -6px 0;
+}
+
+.shutdown-ritual-btn:hover {
+  background: var(--fill-3);
+}
+
+.sheet-ritual {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: var(--fill-1);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sheet-ritual-date {
+  font-size: 0.6875rem;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.sheet-ritual-text {
+  font-size: 0.75rem;
+  color: var(--ink);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.sheet-ritual-text.muted {
+  color: var(--ink-2);
 }

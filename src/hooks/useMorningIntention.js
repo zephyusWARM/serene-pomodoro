@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { writeIntentionEntry } from '../utils/persistence';
 
 const STORAGE_KEY_INTENTION = 'serene-morning-intention';
 const STORAGE_KEY_DISMISSED = 'serene-morning-dismissed';
@@ -63,17 +64,18 @@ const shouldPromptNow = (isFocusActive) => {
   // Check if snoozed / dismissed for this time window
   if (isDismissedForNow()) return false;
 
-  const isFreshSession = !sessionStorage.getItem(SESSION_KEY_STARTED);
+  const today = getLocalToday();
+  const isFreshSession = sessionStorage.getItem(SESSION_KEY_STARTED) !== today;
 
   // Condition 1: 剛開機/啟動第一次用 (between 05:00 and 08:59)
   if (isFreshSession && currentHour < 9) {
-    sessionStorage.setItem(SESSION_KEY_STARTED, 'true');
+    sessionStorage.setItem(SESSION_KEY_STARTED, today);
     return true;
   }
 
   // Condition 2: 早上9點後第一次用app (currentHour >= 9)
   if (currentHour >= 9) {
-    sessionStorage.setItem(SESSION_KEY_STARTED, 'true');
+    sessionStorage.setItem(SESSION_KEY_STARTED, today);
     return true;
   }
 
@@ -156,6 +158,7 @@ export default function useMorningIntention({ isFocusActive = false } = {}) {
         timestamp: Date.now(),
       };
       localStorage.setItem(STORAGE_KEY_INTENTION, JSON.stringify(data));
+      writeIntentionEntry(localStorage, today, { intention: trimmed });
       setTodayIntention(trimmed);
     }
     setShowModal(false);

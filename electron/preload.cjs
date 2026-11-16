@@ -9,6 +9,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     showOverlay: (mode, skipCount = 0) => {
         return ipcRenderer.invoke('show-overlay', { mode, skipCount });
     },
+    closeOverlay: () => {
+        return ipcRenderer.invoke('close-overlay');
+    },
 
     // 顯示 20-20-20 護眼提醒
     showEyeReminder: () => {
@@ -83,16 +86,41 @@ contextBridge.exposeInMainWorld('electronAPI', {
         return ipcRenderer.invoke('update-tray-status', status);
     },
 
-    // 監聽來自系統列快速操作 (開始/暫停/重置)
+    // 監聽來自系統列快速操作 (開始/暫停/重置/會議模式)
     onTrayAction: (callback) => {
         const toggleListener = () => callback('toggle');
         const resetListener = () => callback('reset');
+        const meetingListener = () => callback('toggle-meeting');
         ipcRenderer.on('tray-toggle-timer', toggleListener);
         ipcRenderer.on('tray-reset-timer', resetListener);
+        ipcRenderer.on('tray-toggle-meeting', meetingListener);
         return () => {
             ipcRenderer.removeListener('tray-toggle-timer', toggleListener);
             ipcRenderer.removeListener('tray-reset-timer', resetListener);
+            ipcRenderer.removeListener('tray-toggle-meeting', meetingListener);
         };
+    },
+
+    // Guardian 系統色彩、閒置偵測、會議偵測與島嶼閃避/穿透
+    syncGuardianColor: (payload) => {
+        return ipcRenderer.invoke('sync-guardian-color', payload);
+    },
+    getSystemTelemetry: () => {
+        return ipcRenderer.invoke('get-system-telemetry');
+    },
+    setQaTelemetryOverride: (overrides) => {
+        return ipcRenderer.invoke('set-qa-telemetry-override', overrides);
+    },
+    dodgeIsland: () => {
+        return ipcRenderer.invoke('dodge-island');
+    },
+    setIslandGhost: (enabled) => {
+        return ipcRenderer.invoke('set-island-ghost', enabled === true);
+    },
+    onIslandGhostChanged: (callback) => {
+        const listener = (event, ghost) => callback(ghost);
+        ipcRenderer.on('island-ghost-changed', listener);
+        return () => ipcRenderer.removeListener('island-ghost-changed', listener);
     },
 
     // 監聽從系統列點擊開啟晨間心向
