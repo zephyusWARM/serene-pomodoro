@@ -18,6 +18,8 @@ const CompactBar = ({
   isActive,
   progress,
   isTransitioning,
+  circadianState,
+  meetingActive,
   onToggle,
   onExpand,
   onDodge,
@@ -26,6 +28,20 @@ const CompactBar = ({
   const offset = CIRC * (1 - Math.min(1, Math.max(0, progress)));
   const [ghost, setGhost] = useState(false);
   const hoveredRef = useRef(false);
+
+  let modeSuffix = '';
+  if (meetingActive) {
+    modeSuffix = ' · 勿擾';
+  } else if (circadianState?.phase && circadianState.phase !== 'day' && circadianState.phase !== 'color-snoozed') {
+    if (circadianState.phase.includes('grayscale') || circadianState.phase === 'break-enforcement') {
+      modeSuffix = ' · 黑白';
+    } else if (circadianState.phase.includes('soft')) {
+      modeSuffix = ' · 柔彩';
+    } else if (circadianState.phase.includes('warm') || circadianState.phase === 'evening-warm') {
+      modeSuffix = ' · 暖光';
+    }
+  }
+  const modeText = `${MODE_LABEL[mode] || ''}${modeSuffix}`;
 
   useEffect(() => {
     const offGhost = window.electronAPI?.onIslandGhostChanged?.((next) => {
@@ -46,7 +62,7 @@ const CompactBar = ({
 
   const handleMouseMove = (e) => {
     hoveredRef.current = true;
-    if ((e.altKey || (e.altKey && e.ctrlKey)) && !ghost) {
+    if (e.altKey && !ghost) {
       setGhost(true);
       window.electronAPI?.setIslandGhost?.(true);
     }
@@ -89,7 +105,7 @@ const CompactBar = ({
         title={`${MODE_LABEL[mode] || ''} ${time} · 雙擊或按 D 閃避 · 按住 Alt 穿透點擊`}
       >
         <span className="compact-time">{time}</span>
-        <span className="compact-mode">{MODE_LABEL[mode]}</span>
+        <span className="compact-mode">{modeText}</span>
       </div>
 
       <button

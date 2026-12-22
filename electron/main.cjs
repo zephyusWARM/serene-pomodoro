@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, screen, Tray, Menu, powerMonitor } = require('electron');
+const { app, BrowserWindow, ipcMain, screen, Tray, Menu, powerMonitor, globalShortcut } = require('electron');
 const { spawn, execFile } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
 const path = require('path');
@@ -13,6 +13,7 @@ const MAIN_APP_URL = isDev
 const OVERLAY_URL = pathToFileURL(path.join(__dirname, 'overlay.html')).href;
 const EYE_REMINDER_URL = pathToFileURL(path.join(__dirname, 'eye-reminder.html')).href;
 const BREAK_GLOW_URL = pathToFileURL(path.join(__dirname, 'break-glow.html')).href;
+const DIMMER_URL = pathToFileURL(path.join(__dirname, 'dimmer.html')).href;
 
 function normalizeBaseUrl(rawUrl) {
     if (typeof rawUrl !== 'string' || !rawUrl) return '';
@@ -34,6 +35,7 @@ const NORMALIZED_MAIN_URL = normalizeBaseUrl(MAIN_APP_URL);
 const NORMALIZED_OVERLAY_URL = normalizeBaseUrl(OVERLAY_URL);
 const NORMALIZED_EYE_URL = normalizeBaseUrl(EYE_REMINDER_URL);
 const NORMALIZED_GLOW_URL = normalizeBaseUrl(BREAK_GLOW_URL);
+const NORMALIZED_DIMMER_URL = normalizeBaseUrl(DIMMER_URL);
 
 function matchesAllowedUrl(candidate, allowedNormalized) {
     const norm = normalizeBaseUrl(candidate);
@@ -71,7 +73,16 @@ function isTrustedWindowSender(event, targetWindow, allowedNormalized) {
 let mainWindow;
 let overlayWindow = null;
 let eyeReminderWindow = null;
+let eyeReminderAutoCloseTimer = null;
 let breakGlowWindows = [];
+let dimmerWindows = [];
+let pureBlackTimer = null;
+const oledDimmerState = {
+    enabled: false,
+    percent: 65,
+    pureBlack: false,
+};
+let lastDimmerData = { opacity: 0.65, noticeText: '' };
 let tray = null;
 
 // ── Guardian system state (color matrix, meeting shield, idle radar, island dodge/ghost) ──
@@ -104,6 +115,8 @@ let magWorkerReady = false;
 let magPendingLine = null;
 let magCleanupComplete = false;
 let lastSentMatrixKey = '';
+let liveAppliedMatrix = [...IDENTITY_MATRIX];
+let matrixAnimTimer = null;
 let meetingPollTimer = null;
 let meetingCheckInFlight = false;
 let meetingProbeSeq = 0;
@@ -189,11 +202,15 @@ if ($initialized) {
         );
         magWorkerReady = true;
         magWorker.on('exit', () => {
+            clearMatrixAnimTimer();
+            liveAppliedMatrix = [...IDENTITY_MATRIX];
             magWorker = null;
             magWorkerReady = false;
             lastSentMatrixKey = '';
         });
         magWorker.on('error', () => {
+            clearMatrixAnimTimer();
+            liveAppliedMatrix = [...IDENTITY_MATRIX];
             magWorker = null;
             magWorkerReady = false;
             lastSentMatrixKey = '';
@@ -215,19 +232,15 @@ function sanitizeMatrix(matrix) {
     return matrix.map((n) => (typeof n === 'number' && Number.isFinite(n) ? Math.min(4, Math.max(-4, n)) : 0));
 }
 
-function applyWindowsColorMatrix(matrix) {
-    const targetMatrix = sanitizeMatrix(matrix);
-    const identity = isIdentityMatrix(targetMatrix);
-    guardianSystemState.matrix = targetMatrix;
+function clearMatrixAnimTimer() {
+    if (matrixAnimTimer) {
+        clearInterval(matrixAnimTimer);
+        matrixAnimTimer = null;
+    }
+}
 
-    if (process.platform !== 'win32' || isTestProfile) return;
-
-    const line = identity ? 'RESET\n' : `${targetMatrix.map((n) => Number(n).toFixed(4)).join(' ')}\n`;
-    if (line === lastSentMatrixKey) return;
-    lastSentMatrixKey = line;
-
-    if (identity && !magWorker) return;
-
+function writeMagLine(line) {
+    if (app.isQuiting) return;
     const worker = startMagWorker();
     if (worker && magWorkerReady && worker.stdin && worker.stdin.writable) {
         try {
@@ -240,7 +253,59 @@ function applyWindowsColorMatrix(matrix) {
     }
 }
 
+function applyWindowsColorMatrix(matrix) {
+    const targetMatrix = sanitizeMatrix(matrix);
+    const identity = isIdentityMatrix(targetMatrix);
+    guardianSystemState.matrix = targetMatrix;
+
+    if (process.platform !== 'win32' || isTestProfile || app.isQuiting) return;
+
+    const finalLine = identity ? 'RESET\n' : `${targetMatrix.map((n) => Number(n).toFixed(4)).join(' ')}\n`;
+    if (finalLine === lastSentMatrixKey) return;
+    lastSentMatrixKey = finalLine;
+
+    clearMatrixAnimTimer();
+
+    if (identity && !magWorker) {
+        liveAppliedMatrix = [...IDENTITY_MATRIX];
+        return;
+    }
+
+    const startMatrix = [...liveAppliedMatrix];
+    let maxDelta = 0;
+    for (let i = 0; i < 25; i++) {
+        const d = Math.abs(targetMatrix[i] - startMatrix[i]);
+        if (d > maxDelta) maxDelta = d;
+    }
+
+    if (maxDelta <= 0.08) {
+        liveAppliedMatrix = [...targetMatrix];
+        writeMagLine(finalLine);
+        return;
+    }
+
+    // Smooth cubic ease-out transition (~270ms across 6 frames)
+    const steps = 6;
+    let step = 0;
+    matrixAnimTimer = setInterval(() => {
+        step += 1;
+        if (step >= steps) {
+            clearMatrixAnimTimer();
+            liveAppliedMatrix = [...targetMatrix];
+            writeMagLine(finalLine);
+            return;
+        }
+        const t = step / steps;
+        const eased = 1 - Math.pow(1 - t, 3);
+        const frame = startMatrix.map((v, idx) => v + (targetMatrix[idx] - v) * eased);
+        liveAppliedMatrix = frame;
+        writeMagLine(`${frame.map((n) => Number(n).toFixed(4)).join(' ')}\n`);
+    }, 45);
+}
+
 function shutdownMagWorker() {
+    clearMatrixAnimTimer();
+    liveAppliedMatrix = [...IDENTITY_MATRIX];
     if (!magWorker) return Promise.resolve();
     const w = magWorker;
     lastSentMatrixKey = '';
@@ -274,7 +339,16 @@ function shutdownMagWorker() {
     });
 }
 
+function parseRegConsentActiveOutput(stdout) {
+    if (typeof stdout !== 'string' || !stdout) return false;
+    const blocks = stdout.split(/(?:\r?\n){2,}/);
+    const startRe = /LastUsedTimeStart\s+REG_QWORD\s+0x(?!0+\b)[0-9a-fA-F]+/i;
+    const stopZeroRe = /LastUsedTimeStop\s+REG_QWORD\s+0x0+\b/i;
+    return blocks.some((block) => startRe.test(block) && stopZeroRe.test(block));
+}
+
 function checkWindowsMeetingActivity() {
+    if (app.isQuiting) return;
     if (guardianSystemState.qaMicOverride !== null) {
         guardianSystemState.micOrCamActive = Boolean(guardianSystemState.qaMicOverride);
         return;
@@ -285,31 +359,32 @@ function checkWindowsMeetingActivity() {
     const seq = ++meetingProbeSeq;
     meetingCheckInFlight = true;
 
-    const cmd = `
-$active = $false
-foreach ($cap in @('microphone', 'webcam')) {
-  $base = "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\$cap"
-  if (Test-Path $base) {
-    $hits = Get-ChildItem -Path $base -Recurse -ErrorAction SilentlyContinue |
-      Get-ItemProperty -ErrorAction SilentlyContinue |
-      Where-Object { $_.LastUsedTimeStop -eq 0 -and $_.LastUsedTimeStart -gt 0 }
-    if (@($hits).Count -gt 0) { $active = $true; break }
-  }
-}
-if ($active) { Write-Output '1' } else { Write-Output '0' }
-`.trim();
+    const micKey = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone';
+    const camKey = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\webcam';
 
     meetingChildProc = execFile(
-        'powershell.exe',
-        ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', cmd],
-        { windowsHide: true, timeout: 4000 },
+        'reg.exe',
+        ['query', micKey, '/s'],
+        { windowsHide: true, timeout: 3000, maxBuffer: 8 * 1024 * 1024 },
         (err, stdout) => {
-            meetingCheckInFlight = false;
-            meetingChildProc = null;
-            if (seq !== meetingProbeSeq) return;
-            if (!err && typeof stdout === 'string') {
-                guardianSystemState.micOrCamActive = stdout.trim() === '1';
+            if (seq !== meetingProbeSeq || app.isQuiting) return;
+            if (!err && parseRegConsentActiveOutput(stdout)) {
+                meetingCheckInFlight = false;
+                meetingChildProc = null;
+                guardianSystemState.micOrCamActive = true;
+                return;
             }
+            meetingChildProc = execFile(
+                'reg.exe',
+                ['query', camKey, '/s'],
+                { windowsHide: true, timeout: 3000, maxBuffer: 8 * 1024 * 1024 },
+                (camErr, camStdout) => {
+                    if (seq !== meetingProbeSeq || app.isQuiting) return;
+                    meetingCheckInFlight = false;
+                    meetingChildProc = null;
+                    guardianSystemState.micOrCamActive = !camErr && parseRegConsentActiveOutput(camStdout);
+                }
+            );
         }
     );
 }
@@ -538,6 +613,10 @@ let currentTrayStatus = {
     mode: 'focus',
     isRunning: false,
     intentionText: '',
+    nightColorMode: 'grayscale',
+    alwaysWarmEnabled: false,
+    colorSnoozed: false,
+    circadianLabel: '',
 };
 
 function refreshTrayMenu() {
@@ -585,7 +664,7 @@ function buildTrayMenu() {
         menuItems.push({
             label: `今日心向：${currentTrayStatus.intentionText}`,
             click: () => {
-                if (mainWindow) {
+                if (mainWindow && !mainWindow.isDestroyed()) {
                     mainWindow.show();
                     mainWindow.focus();
                     mainWindow.webContents.send('open-morning-modal');
@@ -602,7 +681,7 @@ function buildTrayMenu() {
     menuItems.push({
         label: currentTrayStatus.isRunning ? '暫停計時' : '開始計時',
         click: () => {
-            if (mainWindow) {
+            if (mainWindow && !mainWindow.isDestroyed()) {
                 mainWindow.webContents.send('tray-toggle-timer');
             }
         }
@@ -611,7 +690,7 @@ function buildTrayMenu() {
     menuItems.push({
         label: '重設計時',
         click: () => {
-            if (mainWindow) {
+            if (mainWindow && !mainWindow.isDestroyed()) {
                 mainWindow.webContents.send('tray-reset-timer');
             }
         }
@@ -622,9 +701,96 @@ function buildTrayMenu() {
         type: 'checkbox',
         checked: Boolean(guardianSystemState.meetingManualMode),
         click: () => {
-            if (mainWindow) {
+            if (mainWindow && !mainWindow.isDestroyed()) {
                 mainWindow.webContents.send('tray-toggle-meeting');
             }
+        }
+    });
+
+    menuItems.push({
+        label: '夜間護眼模式',
+        submenu: [
+            {
+                label: '純濾藍光（保留全彩）',
+                type: 'radio',
+                checked: currentTrayStatus.nightColorMode === 'warm-color',
+                click: () => {
+                    if (mainWindow && !mainWindow.isDestroyed()) {
+                        mainWindow.webContents.send('guardian-quick-action', {
+                            type: 'set-night-mode',
+                            mode: 'warm-color',
+                        });
+                    }
+                },
+            },
+            {
+                label: '柔彩減光（35% 低飽和）',
+                type: 'radio',
+                checked: currentTrayStatus.nightColorMode === 'soft-desat',
+                click: () => {
+                    if (mainWindow && !mainWindow.isDestroyed()) {
+                        mainWindow.webContents.send('guardian-quick-action', {
+                            type: 'set-night-mode',
+                            mode: 'soft-desat',
+                        });
+                    }
+                },
+            },
+            {
+                label: '漸進黑白（深夜戒律）',
+                type: 'radio',
+                checked: currentTrayStatus.nightColorMode === 'grayscale',
+                click: () => {
+                    if (mainWindow && !mainWindow.isDestroyed()) {
+                        mainWindow.webContents.send('guardian-quick-action', {
+                            type: 'set-night-mode',
+                            mode: 'grayscale',
+                        });
+                    }
+                },
+            },
+            { type: 'separator' },
+            {
+                label: '全時立即濾藍光',
+                type: 'checkbox',
+                checked: Boolean(currentTrayStatus.alwaysWarmEnabled),
+                click: () => {
+                    if (mainWindow && !mainWindow.isDestroyed()) {
+                        mainWindow.webContents.send('guardian-quick-action', {
+                            type: 'toggle-always-warm',
+                        });
+                    }
+                },
+            },
+            {
+                label: '暫停變色 30 分鐘',
+                type: 'checkbox',
+                checked: Boolean(currentTrayStatus.colorSnoozed),
+                click: () => {
+                    if (mainWindow && !mainWindow.isDestroyed()) {
+                        mainWindow.webContents.send('guardian-quick-action', {
+                            type: 'toggle-color-snooze',
+                        });
+                    }
+                },
+            },
+        ],
+    });
+
+    menuItems.push({
+        label: `OLED 螢幕調暗 (${oledDimmerState.pureBlack ? '純黑無光' : `${oledDimmerState.percent}%`})`,
+        type: 'checkbox',
+        checked: Boolean(oledDimmerState.enabled),
+        click: () => {
+            oledDimmerState.enabled = !oledDimmerState.enabled;
+            if (!oledDimmerState.enabled) {
+                oledDimmerState.pureBlack = false;
+            }
+            syncDimmerWindows({
+                noticeText: oledDimmerState.enabled
+                    ? `螢幕調暗：${oledDimmerState.percent}% 遮罩`
+                    : '',
+            });
         }
     });
 
@@ -709,14 +875,15 @@ function createTray() {
 // 建立全螢幕置頂覆蓋視窗
 function createOverlayWindow(mode, skipCount = 0) {
     if (overlayWindow) {
-        overlayWindow.close();
+        const prev = overlayWindow;
         overlayWindow = null;
+        if (!prev.isDestroyed()) prev.close();
     }
 
     const primaryDisplay = screen.getPrimaryDisplay();
     const { width, height } = primaryDisplay.workAreaSize;
 
-    overlayWindow = new BrowserWindow({
+    const createdOverlay = new BrowserWindow({
         width: width,
         height: height,
         x: 0,
@@ -737,42 +904,55 @@ function createOverlayWindow(mode, skipCount = 0) {
         },
         backgroundColor: '#0b0b0e',
     });
+    overlayWindow = createdOverlay;
 
-    overlayWindow.setAlwaysOnTop(true, 'screen-saver');
-    if (!isTestProfile && typeof overlayWindow.setContentProtection === 'function') {
-        overlayWindow.setContentProtection(Boolean(guardianSystemState.meetingManualMode || guardianSystemState.micOrCamActive));
+    createdOverlay.setAlwaysOnTop(true, 'screen-saver');
+    if (!isTestProfile && typeof createdOverlay.setContentProtection === 'function') {
+        createdOverlay.setContentProtection(Boolean(guardianSystemState.meetingManualMode || guardianSystemState.micOrCamActive));
     }
 
     const overlayPath = path.join(__dirname, 'overlay.html');
-    hardenWebContents(overlayWindow, NORMALIZED_OVERLAY_URL);
-    overlayWindow.loadFile(overlayPath, {
+    hardenWebContents(createdOverlay, NORMALIZED_OVERLAY_URL);
+    createdOverlay.loadFile(overlayPath, {
         query: { mode: mode || 'focus', skipCount: String(skipCount || 0) }
     });
 
-    overlayWindow.on('closed', () => {
-        overlayWindow = null;
+    createdOverlay.on('closed', () => {
+        if (overlayWindow === createdOverlay) {
+            overlayWindow = null;
+        }
     });
 }
 
 // 建立 20-20-20 護眼提醒小視窗 (角落浮動)
+function clearEyeReminderAutoCloseTimer() {
+    if (eyeReminderAutoCloseTimer) {
+        clearTimeout(eyeReminderAutoCloseTimer);
+        eyeReminderAutoCloseTimer = null;
+    }
+}
+
 function createEyeReminder() {
+    clearEyeReminderAutoCloseTimer();
     if (eyeReminderWindow) {
-        eyeReminderWindow.close();
+        const prev = eyeReminderWindow;
         eyeReminderWindow = null;
+        if (!prev.isDestroyed()) prev.close();
     }
 
-    const primaryDisplay = screen.getPrimaryDisplay();
-    const { width, height } = primaryDisplay.workAreaSize;
+    const targetDisplay =
+        screen.getDisplayNearestPoint(screen.getCursorScreenPoint()) || screen.getPrimaryDisplay();
+    const { x: areaX, y: areaY, width, height } = targetDisplay.workArea;
 
     const winWidth = 360;
     const winHeight = 200;
     const margin = 20;
 
-    eyeReminderWindow = new BrowserWindow({
+    const createdEyeWin = new BrowserWindow({
         width: winWidth,
         height: winHeight,
-        x: width - winWidth - margin,
-        y: height - winHeight - margin,
+        x: areaX + width - winWidth - margin,
+        y: areaY + height - winHeight - margin,
         frame: false,
         transparent: true,
         alwaysOnTop: true,
@@ -787,29 +967,35 @@ function createEyeReminder() {
             contextIsolation: true,
         },
     });
+    eyeReminderWindow = createdEyeWin;
 
-    eyeReminderWindow.setAlwaysOnTop(true, 'floating');
-    if (!isTestProfile && typeof eyeReminderWindow.setContentProtection === 'function') {
-        eyeReminderWindow.setContentProtection(Boolean(guardianSystemState.meetingManualMode || guardianSystemState.micOrCamActive));
+    createdEyeWin.setAlwaysOnTop(true, 'floating');
+    if (!isTestProfile && typeof createdEyeWin.setContentProtection === 'function') {
+        createdEyeWin.setContentProtection(Boolean(guardianSystemState.meetingManualMode || guardianSystemState.micOrCamActive));
     }
 
     const reminderPath = path.join(__dirname, 'eye-reminder.html');
-    hardenWebContents(eyeReminderWindow, NORMALIZED_EYE_URL);
-    const createdEyeWin = eyeReminderWindow;
+    hardenWebContents(createdEyeWin, NORMALIZED_EYE_URL);
     setTimeout(() => {
         if (createdEyeWin && !createdEyeWin.isDestroyed()) {
             createdEyeWin.loadFile(reminderPath);
         }
     }, 60);
 
-    eyeReminderWindow.on('closed', () => {
-        eyeReminderWindow = null;
+    createdEyeWin.on('closed', () => {
+        if (eyeReminderWindow === createdEyeWin) {
+            eyeReminderWindow = null;
+            clearEyeReminderAutoCloseTimer();
+        }
     });
 
     // Auto-close after 25 seconds (20s countdown + buffer)
-    setTimeout(() => {
-        if (eyeReminderWindow) {
-            eyeReminderWindow.close();
+    eyeReminderAutoCloseTimer = setTimeout(() => {
+        eyeReminderAutoCloseTimer = null;
+        if (!createdEyeWin.isDestroyed()) {
+            createdEyeWin.close();
+        }
+        if (eyeReminderWindow === createdEyeWin) {
             eyeReminderWindow = null;
         }
     }, 25000);
@@ -830,7 +1016,17 @@ app.whenReady().then(() => {
     checkWindowsMeetingActivity();
     if (!isTestProfile) {
         meetingPollTimer = setInterval(checkWindowsMeetingActivity, 10000);
+        registerOledDimmerShortcuts();
     }
+
+    const handleDisplayChange = () => {
+        if (!oledDimmerState.enabled) return;
+        closeDimmerWindows();
+        syncDimmerWindows();
+    };
+    screen.on('display-added', handleDisplayChange);
+    screen.on('display-removed', handleDisplayChange);
+    screen.on('display-metrics-changed', handleDisplayChange);
 
     // Pause before sleep so an overdue renderer tick cannot complete a session on wake.
     powerMonitor.on('suspend', () => {
@@ -847,13 +1043,14 @@ app.whenReady().then(() => {
         if (overlayWindow) {
             console.log('[PowerMonitor] Closing lingering overlay window');
             // Notify main renderer that rest is complete before closing
-            if (mainWindow) {
+            if (mainWindow && !mainWindow.isDestroyed()) {
                 mainWindow.webContents.send('overlay-action', 'rest-complete');
             }
-            overlayWindow.close();
+            const prev = overlayWindow;
             overlayWindow = null;
+            if (!prev.isDestroyed()) prev.close();
         }
-        if (mainWindow) {
+        if (mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.webContents.send('system-resumed');
         }
     });
@@ -869,6 +1066,10 @@ app.whenReady().then(() => {
 
 app.on('before-quit', (event) => {
     app.isQuiting = true;
+    clearMatrixAnimTimer();
+    clearEyeReminderAutoCloseTimer();
+    meetingProbeSeq += 1;
+    meetingCheckInFlight = false;
     if (meetingPollTimer) {
         clearInterval(meetingPollTimer);
         meetingPollTimer = null;
@@ -883,6 +1084,14 @@ app.on('before-quit', (event) => {
     }
     clearIslandGhostTimers();
     closeBreakGlowWindows();
+    closeDimmerWindows();
+    if (!isTestProfile) {
+        try {
+            globalShortcut.unregisterAll();
+        } catch (_) {
+            // ignore shortcut cleanup errors
+        }
+    }
 
     if (magWorker && !magCleanupComplete) {
         event.preventDefault();
@@ -896,6 +1105,14 @@ app.on('before-quit', (event) => {
 // 當所有視窗都關閉時
 app.on('window-all-closed', () => {
     closeBreakGlowWindows();
+    closeDimmerWindows();
+    if (!isTestProfile) {
+        try {
+            globalShortcut.unregisterAll();
+        } catch (_) {
+            // ignore
+        }
+    }
     if (process.platform !== 'darwin') {
         app.quit();
     }
@@ -994,7 +1211,177 @@ function updateBreakGlowTime(data) {
     }
     breakGlowWindows.forEach((win) => {
         if (win && !win.isDestroyed()) {
-            win.webContents.send('glow-tick', data);
+            win.webContents.send('glow-tick', lastBreakGlowData);
+        }
+    });
+}
+
+// ── OLED 螢幕調暗覆蓋窗（支援多螢幕、滑鼠完全穿透、截圖保護排除） ──
+function clearPureBlackTimer() {
+    if (pureBlackTimer) {
+        clearTimeout(pureBlackTimer);
+        pureBlackTimer = null;
+    }
+}
+
+function closeDimmerWindows() {
+    clearPureBlackTimer();
+    const windowsToClose = dimmerWindows;
+    dimmerWindows = [];
+    windowsToClose.forEach((win) => {
+        if (win && !win.isDestroyed()) {
+            win.close();
+        }
+    });
+}
+
+function pushDimmerUpdate(opacity, noticeText = '') {
+    lastDimmerData = { opacity, noticeText };
+    dimmerWindows.forEach((win) => {
+        if (win && !win.isDestroyed()) {
+            win.webContents.send('dimmer-update', lastDimmerData);
+        }
+    });
+}
+
+function createDimmerWindows() {
+    closeDimmerWindows();
+    const displays = screen.getAllDisplays();
+
+    displays.forEach((display) => {
+        const { x, y, width, height } = display.bounds;
+        const win = new BrowserWindow({
+            x,
+            y,
+            width,
+            height,
+            frame: false,
+            transparent: true,
+            alwaysOnTop: true,
+            skipTaskbar: true,
+            resizable: false,
+            movable: false,
+            focusable: false,
+            hasShadow: false,
+            backgroundColor: '#00000000',
+            webPreferences: {
+                preload: path.join(__dirname, 'dimmer-preload.cjs'),
+                nodeIntegration: false,
+                contextIsolation: true,
+            },
+        });
+
+        win.setAlwaysOnTop(true, 'screen-saver');
+        win.setIgnoreMouseEvents(true, { forward: true });
+        if (typeof win.setContentProtection === 'function') {
+            win.setContentProtection(true);
+        }
+
+        hardenWebContents(win, NORMALIZED_DIMMER_URL);
+        win.webContents.once('did-finish-load', () => {
+            if (!win.isDestroyed()) {
+                win.webContents.send('dimmer-update', lastDimmerData);
+            }
+        });
+        win.loadFile(path.join(__dirname, 'dimmer.html'));
+
+        win.on('closed', () => {
+            const idx = dimmerWindows.indexOf(win);
+            if (idx !== -1) {
+                dimmerWindows.splice(idx, 1);
+            }
+        });
+
+        dimmerWindows.push(win);
+    });
+}
+
+function syncDimmerWindows({ noticeText = '' } = {}) {
+    clearPureBlackTimer();
+
+    if (!oledDimmerState.enabled) {
+        closeDimmerWindows();
+    } else {
+        if (dimmerWindows.length === 0) {
+            createDimmerWindows();
+        }
+
+        if (oledDimmerState.pureBlack) {
+            pushDimmerUpdate(0.92, noticeText || 'OLED 純黑模式 · 按 Ctrl+Alt+0 或 Ctrl+Alt+B 恢復');
+            pureBlackTimer = setTimeout(() => {
+                pureBlackTimer = null;
+                if (oledDimmerState.enabled && oledDimmerState.pureBlack) {
+                    pushDimmerUpdate(1, '');
+                }
+            }, 2000);
+        } else {
+            pushDimmerUpdate(oledDimmerState.percent / 100, noticeText);
+        }
+    }
+
+    if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('oled-dimmer-changed', { ...oledDimmerState });
+    }
+    refreshTrayMenu();
+}
+
+function registerOledDimmerShortcuts() {
+    const safeRegister = (accelerator, handler) => {
+        try {
+            globalShortcut.register(accelerator, handler);
+        } catch (_) {
+            // ignore hotkey conflicts
+        }
+    };
+
+    safeRegister('CommandOrControl+Alt+0', () => {
+        oledDimmerState.enabled = !oledDimmerState.enabled;
+        if (!oledDimmerState.enabled) {
+            oledDimmerState.pureBlack = false;
+        }
+        syncDimmerWindows({
+            noticeText: oledDimmerState.enabled
+                ? `螢幕調暗：${oledDimmerState.percent}% 遮罩`
+                : '',
+        });
+    });
+
+    safeRegister('CommandOrControl+Alt+Up', () => {
+        if (oledDimmerState.enabled && oledDimmerState.pureBlack) {
+            oledDimmerState.pureBlack = false;
+            syncDimmerWindows({ noticeText: `螢幕調暗：${oledDimmerState.percent}% 遮罩` });
+            return;
+        }
+        oledDimmerState.enabled = true;
+        oledDimmerState.pureBlack = false;
+        oledDimmerState.percent = Math.max(10, oledDimmerState.percent - 5);
+        syncDimmerWindows({ noticeText: `螢幕調暗：${oledDimmerState.percent}% 遮罩` });
+    });
+
+    safeRegister('CommandOrControl+Alt+Down', () => {
+        oledDimmerState.enabled = true;
+        oledDimmerState.pureBlack = false;
+        oledDimmerState.percent = Math.min(92, oledDimmerState.percent + 5);
+        const capHint = oledDimmerState.percent >= 92 ? '（一般安全上限 92%）' : '';
+        syncDimmerWindows({ noticeText: `螢幕調暗：${oledDimmerState.percent}% 遮罩${capHint}` });
+    });
+
+    safeRegister('CommandOrControl+Alt+B', () => {
+        if (oledDimmerState.enabled && oledDimmerState.pureBlack) {
+            oledDimmerState.pureBlack = false;
+            syncDimmerWindows({ noticeText: `螢幕調暗：${oledDimmerState.percent}% 遮罩` });
+            return;
+        }
+        oledDimmerState.enabled = true;
+        oledDimmerState.pureBlack = true;
+        syncDimmerWindows();
+    });
+
+    safeRegister('CommandOrControl+Alt+N', () => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('guardian-quick-action', {
+                type: 'cycle-night-mode',
+            });
         }
     });
 }
@@ -1051,9 +1438,11 @@ ipcMain.handle('close-eye-reminder', (event) => {
     if (!isTrustedWindowSender(event, eyeReminderWindow, NORMALIZED_EYE_URL) && !isTrustedMainSender(event)) {
         return false;
     }
+    clearEyeReminderAutoCloseTimer();
     if (eyeReminderWindow) {
-        eyeReminderWindow.close();
+        const prev = eyeReminderWindow;
         eyeReminderWindow = null;
+        if (!prev.isDestroyed()) prev.close();
     }
     return true;
 });
@@ -1094,7 +1483,22 @@ ipcMain.handle('hide-window', (event) => {
 ipcMain.handle('update-tray-status', (event, status) => {
     if (!isTrustedMainSender(event)) return false;
     if (status && typeof status === 'object') {
-        currentTrayStatus = { ...currentTrayStatus, ...status };
+        if (typeof status.timeText === 'string') currentTrayStatus.timeText = status.timeText.slice(0, 16);
+        if (['focus', 'shortBreak', 'longBreak'].includes(status.mode)) currentTrayStatus.mode = status.mode;
+        if (typeof status.isRunning === 'boolean') currentTrayStatus.isRunning = status.isRunning;
+        if (typeof status.intentionText === 'string') currentTrayStatus.intentionText = status.intentionText.slice(0, 40);
+        if (['grayscale', 'soft-desat', 'warm-color'].includes(status.nightColorMode)) {
+            currentTrayStatus.nightColorMode = status.nightColorMode;
+        }
+        if (typeof status.alwaysWarmEnabled === 'boolean') {
+            currentTrayStatus.alwaysWarmEnabled = status.alwaysWarmEnabled;
+        }
+        if (typeof status.colorSnoozed === 'boolean') {
+            currentTrayStatus.colorSnoozed = status.colorSnoozed;
+        }
+        if (typeof status.circadianLabel === 'string') {
+            currentTrayStatus.circadianLabel = status.circadianLabel.slice(0, 60);
+        }
         if (typeof status.meetingManualMode === 'boolean') {
             guardianSystemState.meetingManualMode = status.meetingManualMode;
         }
@@ -1147,6 +1551,8 @@ ipcMain.handle('get-system-telemetry', (event) => {
 ipcMain.handle('set-qa-telemetry-override', (event, overrides) => {
     if (!isTrustedMainSender(event)) return false;
     if (!isTestProfile && !isDev) return false;
+    meetingProbeSeq += 1;
+    meetingCheckInFlight = false;
     if (!overrides || typeof overrides !== 'object') {
         guardianSystemState.qaIdleOverride = null;
         guardianSystemState.qaMicOverride = null;
@@ -1177,4 +1583,30 @@ ipcMain.handle('dodge-island', (event) => {
 ipcMain.handle('set-island-ghost', (event, enabled) => {
     if (!isTrustedMainSender(event)) return false;
     return setIslandGhostState(enabled === true);
+});
+
+ipcMain.handle('set-oled-dimmer', (event, payload) => {
+    if (!isTrustedMainSender(event)) return null;
+    if (payload && typeof payload === 'object') {
+        if (typeof payload.percent === 'number' && Number.isFinite(payload.percent)) {
+            oledDimmerState.percent = Math.min(92, Math.max(10, Math.round(payload.percent)));
+        }
+        if (typeof payload.enabled === 'boolean') {
+            oledDimmerState.enabled = payload.enabled;
+        }
+        if (typeof payload.pureBlack === 'boolean') {
+            oledDimmerState.pureBlack = payload.pureBlack;
+        }
+        if (!oledDimmerState.enabled) {
+            oledDimmerState.pureBlack = false;
+        }
+        const noticeText = typeof payload.noticeText === 'string' ? payload.noticeText.slice(0, 80) : '';
+        syncDimmerWindows({ noticeText });
+    }
+    return { ...oledDimmerState };
+});
+
+ipcMain.handle('get-oled-dimmer', (event) => {
+    if (!isTrustedMainSender(event)) return null;
+    return { ...oledDimmerState };
 });

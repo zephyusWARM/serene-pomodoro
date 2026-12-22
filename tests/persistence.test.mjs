@@ -39,12 +39,57 @@ test('guardian settings recover from invalid fields and retain valid schedules',
     grayscaleAt: '99:99',
     sedentaryLimitMinutes: 30,
     meetingManualMode: true,
+    oledDimmerPercent: 80,
   });
   assert.equal(parsed.circadianEnabled, false);
   assert.equal(parsed.windDownStart, '22:45');
   assert.equal(parsed.grayscaleAt, '00:10');
   assert.equal(parsed.sedentaryLimitMinutes, 30);
   assert.equal(parsed.meetingManualMode, true);
+  assert.equal(parsed.oledDimmerPercent, 80);
+
+  for (const invalidDim of [-5, 0, 9, 93, 100, 65.5, '65', null]) {
+    assert.equal(normalizeGuardianSettings({ oledDimmerPercent: invalidDim }).oledDimmerPercent, 65);
+  }
+});
+
+test('guardian settings normalize night eye-care, warmth, smart rest mode, and ambient audio preferences', () => {
+  const valid = normalizeGuardianSettings({
+    nightColorMode: 'warm-color',
+    warmthIntensity: 85,
+    alwaysWarmEnabled: true,
+    grayscaleWarmthEnabled: true,
+    smartRestMode: 'warm-dim',
+    ambientVolume: 40,
+    ambientBreakSoften: false,
+  });
+  assert.equal(valid.nightColorMode, 'warm-color');
+  assert.equal(valid.warmthIntensity, 85);
+  assert.equal(valid.alwaysWarmEnabled, true);
+  assert.equal(valid.grayscaleWarmthEnabled, true);
+  assert.equal(valid.smartRestMode, 'warm-dim');
+  assert.equal(valid.ambientVolume, 40);
+  assert.equal(valid.ambientBreakSoften, false);
+
+  const soft = normalizeGuardianSettings({ nightColorMode: 'soft-desat' });
+  assert.equal(soft.nightColorMode, 'soft-desat');
+
+  const recovered = normalizeGuardianSettings({
+    nightColorMode: 'sepia-invalid',
+    warmthIntensity: 150,
+    alwaysWarmEnabled: 'yes',
+    grayscaleWarmthEnabled: 1,
+    smartRestMode: 'beep',
+    ambientVolume: 5,
+    ambientBreakSoften: 'no',
+  });
+  assert.equal(recovered.nightColorMode, 'grayscale');
+  assert.equal(recovered.warmthIntensity, 65);
+  assert.equal(recovered.alwaysWarmEnabled, false);
+  assert.equal(recovered.grayscaleWarmthEnabled, false);
+  assert.equal(recovered.smartRestMode, 'grayscale');
+  assert.equal(recovered.ambientVolume, 70);
+  assert.equal(recovered.ambientBreakSoften, true);
 });
 
 test('intention history normalizes valid entries and merges morning/evening updates', () => {

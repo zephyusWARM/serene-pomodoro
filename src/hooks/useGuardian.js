@@ -23,6 +23,21 @@ export default function useGuardian({ isTimerActive = false, mode = 'focus' } = 
   const [smartRestEnforced, setSmartRestEnforced] = useState(false);
   const [sedentaryAlertVisible, setSedentaryAlertVisible] = useState(false);
   const [sedentaryMinutes, setSedentaryMinutes] = useState(0);
+  const [oledDimmerEnabled, setOledDimmerEnabled] = useState(false);
+  const [oledDimmerPureBlack, setOledDimmerPureBlack] = useState(false);
+  const [colorSnoozeUntil, setColorSnoozeUntil] = useState(0);
+  const [colorSnoozeActive, setColorSnoozeActive] = useState(false);
+  const [colorSnoozeRemainingMinutes, setColorSnoozeRemainingMinutes] = useState(0);
+
+  const colorSnoozeUntilRef = useRef(0);
+  useEffect(() => {
+    colorSnoozeUntilRef.current = colorSnoozeUntil;
+  }, [colorSnoozeUntil]);
+
+  const dimmerStateRef = useRef({ enabled: false, pureBlack: false });
+  useEffect(() => {
+    dimmerStateRef.current = { enabled: oledDimmerEnabled, pureBlack: oledDimmerPureBlack };
+  }, [oledDimmerEnabled, oledDimmerPureBlack]);
 
   const settingsRef = useRef(guardianSettings);
   useEffect(() => {
@@ -34,14 +49,158 @@ export default function useGuardian({ isTimerActive = false, mode = 'focus' } = 
     }
   }, [guardianSettings]);
 
-  const updateGuardianSetting = useCallback((key, value) => {
-    setGuardianSettings((prev) => normalizeGuardianSettings({ ...prev, [key]: value }));
+  const clearColorSnooze = useCallback(() => {
+    if (colorSnoozeUntilRef.current > 0) {
+      colorSnoozeUntilRef.current = 0;
+      setColorSnoozeUntil(0);
+      setColorSnoozeActive(false);
+      setColorSnoozeRemainingMinutes(0);
+    }
   }, []);
+
+  const updateGuardianSetting = useCallback((key, value) => {
+    if (key === 'nightColorMode' || (key === 'alwaysWarmEnabled' && value === true)) {
+      clearColorSnooze();
+    }
+    setGuardianSettings((prev) => normalizeGuardianSettings({ ...prev, [key]: value }));
+  }, [clearColorSnooze]);
 
   const toggleMeetingManual = useCallback(() => {
     setGuardianSettings((prev) =>
       normalizeGuardianSettings({ ...prev, meetingManualMode: !prev.meetingManualMode })
     );
+  }, []);
+
+  const toggleColorSnooze = useCallback((minutes = 30) => {
+    const now = Date.now();
+    if (colorSnoozeUntilRef.current > now) {
+      colorSnoozeUntilRef.current = 0;
+      setColorSnoozeUntil(0);
+      setColorSnoozeActive(false);
+      setColorSnoozeRemainingMinutes(0);
+      return false;
+    }
+    const safeMinutes = Number.isFinite(minutes) && minutes > 0 ? minutes : 30;
+    const until = now + safeMinutes * 60 * 1000;
+    colorSnoozeUntilRef.current = until;
+    setColorSnoozeUntil(until);
+    setColorSnoozeActive(true);
+    setColorSnoozeRemainingMinutes(Math.max(1, Math.ceil(safeMinutes)));
+    return true;
+  }, []);
+
+  const cycleNightColorMode = useCallback(() => {
+    clearColorSnooze();
+    const order = ['warm-color', 'soft-desat', 'grayscale'];
+    setGuardianSettings((prev) => {
+      const idx = order.indexOf(prev.nightColorMode);
+      const nextMode = order[(idx + 1) % order.length];
+      return normalizeGuardianSettings({ ...prev, nightColorMode: nextMode });
+    });
+  }, [clearColorSnooze]);
+
+  useEffect(() => {
+    const offQuick = window.electronAPI?.onGuardianQuickAction?.((action) => {
+      if (!action || typeof action !== 'object') return;
+      if (action.type === 'set-night-mode') {
+        if (['grayscale', 'soft-desat', 'warm-color'].includes(action.mode)) {
+          clearColorSnooze();
+          setGuardianSettings((prev) =>
+            normalizeGuardianSettings({ ...prev, nightColorMode: action.mode })
+          );
+        }
+      } else if (action.type === 'cycle-night-mode') {
+        cycleNightColorMode();
+      } else if (action.type === 'toggle-always-warm') {
+        const turningOn = !settingsRef.current?.alwaysWarmEnabled;
+        if (turningOn) clearColorSnooze();
+        setGuardianSettings((prev) =>
+          normalizeGuardianSettings({ ...prev, alwaysWarmEnabled: !prev.alwaysWarmEnabled })
+        );
+      } else if (action.type === 'toggle-color-snooze') {
+        toggleColorSnooze(30);
+      }
+    });
+    return () => {
+      offQuick?.();
+    };
+  }, [clearColorSnooze, cycleNightColorMode, toggleColorSnooze]);
+
+  useEffect(() => {
+    const initialPercent = settingsRef.current?.oledDimmerPercent ?? 65;
+    window.electronAPI?.setOledDimmer?.({
+      enabled: false,
+      percent: initialPercent,
+      pureBlack: false,
+    });
+    const offDimmer = window.electronAPI?.onOledDimmerChanged?.((next) => {
+      if (!next || typeof next !== 'object') return;
+      const nextEnabled = Boolean(next.enabled);
+      const nextPureBlack = nextEnabled && Boolean(next.pureBlack);
+      dimmerStateRef.current = { enabled: nextEnabled, pureBlack: nextPureBlack };
+      setOledDimmerEnabled(nextEnabled);
+      setOledDimmerPureBlack(nextPureBlack);
+      if (
+        Number.isInteger(next.percent) &&
+        next.percent >= 10 &&
+        next.percent <= 92 &&
+        next.percent !== settingsRef.current?.oledDimmerPercent
+      ) {
+        setGuardianSettings((prev) =>
+          normalizeGuardianSettings({ ...prev, oledDimmerPercent: next.percent })
+        );
+      }
+    });
+    return () => {
+      offDimmer?.();
+    };
+  }, []);
+
+  const toggleOledDimmer = useCallback((forcedEnabled) => {
+    const nextEnabled =
+      typeof forcedEnabled === 'boolean' ? forcedEnabled : !dimmerStateRef.current.enabled;
+    const pct = settingsRef.current?.oledDimmerPercent ?? 65;
+    dimmerStateRef.current = { enabled: nextEnabled, pureBlack: false };
+    setOledDimmerEnabled(nextEnabled);
+    setOledDimmerPureBlack(false);
+    window.electronAPI?.setOledDimmer?.({
+      enabled: nextEnabled,
+      percent: pct,
+      pureBlack: false,
+      noticeText: nextEnabled ? `螢幕調暗：${pct}% 遮罩` : '',
+    });
+  }, []);
+
+  const setOledDimmerPercent = useCallback((rawPercent, autoEnable = true) => {
+    const parsed = Number(rawPercent);
+    const clamped = Math.min(92, Math.max(10, Math.round(Number.isFinite(parsed) ? parsed : 65)));
+    const nextEnabled = autoEnable ? true : dimmerStateRef.current.enabled;
+    dimmerStateRef.current = { enabled: nextEnabled, pureBlack: false };
+    setOledDimmerEnabled(nextEnabled);
+    setOledDimmerPureBlack(false);
+    setGuardianSettings((prev) =>
+      normalizeGuardianSettings({ ...prev, oledDimmerPercent: clamped })
+    );
+    window.electronAPI?.setOledDimmer?.({
+      enabled: nextEnabled,
+      percent: clamped,
+      pureBlack: false,
+    });
+  }, []);
+
+  const toggleOledPureBlack = useCallback(() => {
+    const { enabled, pureBlack } = dimmerStateRef.current;
+    const nextPureBlack = !(enabled && pureBlack);
+    const pct = settingsRef.current?.oledDimmerPercent ?? 65;
+    dimmerStateRef.current = { enabled: true, pureBlack: nextPureBlack };
+    setOledDimmerEnabled(true);
+    setOledDimmerPureBlack(nextPureBlack);
+    window.electronAPI?.setOledDimmer?.({
+      enabled: true,
+      percent: pct,
+      pureBlack: nextPureBlack,
+      noticeText: nextPureBlack ? '' : `螢幕調暗：${pct}% 遮罩`,
+    });
   }, []);
 
   const timerStateRef = useRef({ isTimerActive, mode });
@@ -51,6 +210,7 @@ export default function useGuardian({ isTimerActive = false, mode = 'focus' } = 
   const sedentarySnoozedUntilRef = useRef(0);
   const lastEvalNowRef = useRef(null);
   const lastSyncKeyRef = useRef('');
+  const evalSeqRef = useRef(0);
   const browserLastActivityRef = useRef(null);
 
   useEffect(() => {
@@ -98,19 +258,11 @@ export default function useGuardian({ isTimerActive = false, mode = 'focus' } = 
   }, []);
 
   const evaluateOnce = useCallback(async () => {
-    const now = Date.now();
-    if (lastEvalNowRef.current === null) {
-      lastEvalNowRef.current = now;
-    }
-    const rawStep = (now - lastEvalNowRef.current) / 1000;
-    const elapsedStepSeconds = rawStep > 0 ? rawStep : 0;
-    lastEvalNowRef.current = now;
+    const seq = ++evalSeqRef.current;
 
-    const currentSettings = settingsRef.current || DEFAULT_GUARDIAN_SETTINGS;
-    const { isTimerActive: active, mode: currentMode } = timerStateRef.current;
-
-    const lastBrowserActivity = browserLastActivityRef.current ?? now;
-    let idleSeconds = Math.max(0, (now - lastBrowserActivity) / 1000);
+    const initialNow = Date.now();
+    const lastBrowserActivity = browserLastActivityRef.current ?? initialNow;
+    let idleSeconds = Math.max(0, (initialNow - lastBrowserActivity) / 1000);
     let hardwareMicOrCam = false;
 
     if (window.electronAPI?.getSystemTelemetry) {
@@ -124,6 +276,19 @@ export default function useGuardian({ isTimerActive = false, mode = 'focus' } = 
         // fallback silently
       }
     }
+
+    if (seq !== evalSeqRef.current) return;
+
+    const now = Date.now();
+    if (lastEvalNowRef.current === null) {
+      lastEvalNowRef.current = now;
+    }
+    const rawStep = (now - lastEvalNowRef.current) / 1000;
+    const elapsedStepSeconds = rawStep > 0 ? rawStep : 0;
+    lastEvalNowRef.current = now;
+
+    const currentSettings = settingsRef.current || DEFAULT_GUARDIAN_SETTINGS;
+    const { isTimerActive: active, mode: currentMode } = timerStateRef.current;
 
     setMicOrCamActive(hardwareMicOrCam);
 
@@ -152,13 +317,27 @@ export default function useGuardian({ isTimerActive = false, mode = 'focus' } = 
       window.electronAPI?.showOverlay?.(currentMode, 1);
     }
 
+    const isSnoozed = colorSnoozeUntilRef.current > now;
+    if (isSnoozed) {
+      setColorSnoozeActive(true);
+      setColorSnoozeRemainingMinutes(
+        Math.max(1, Math.ceil((colorSnoozeUntilRef.current - now) / 60000))
+      );
+    } else if (colorSnoozeUntilRef.current > 0) {
+      colorSnoozeUntilRef.current = 0;
+      setColorSnoozeUntil(0);
+      setColorSnoozeActive(false);
+      setColorSnoozeRemainingMinutes(0);
+    }
+
     const nextCircadian = computeCircadianState(new Date(now), currentSettings, {
       meetingActive,
       breakEnforcementGrayscale: smartRest.enforceGrayscale,
+      colorSnoozed: isSnoozed,
     });
     setCircadianState(nextCircadian);
 
-    const syncKey = `${nextCircadian.phase}|${nextCircadian.saturation}|${nextCircadian.warmth}|${nextCircadian.brightness}|${currentSettings.meetingManualMode}`;
+    const syncKey = `${nextCircadian.phase}|${nextCircadian.saturation}|${nextCircadian.warmth}|${nextCircadian.brightness}|${Boolean(nextCircadian.monochromeWarmth)}|${currentSettings.meetingManualMode}`;
     if (syncKey !== lastSyncKeyRef.current) {
       lastSyncKeyRef.current = syncKey;
       const matrix = buildColorMatrix(nextCircadian);
@@ -183,7 +362,7 @@ export default function useGuardian({ isTimerActive = false, mode = 'focus' } = 
 
     if (sedentary.shouldRemind && now >= sedentarySnoozedUntilRef.current) {
       setSedentaryAlertVisible(true);
-    } else if (!sedentary.shouldRemind && sedentary.passiveSeatedSeconds === 0) {
+    } else if (!sedentary.shouldRemind) {
       setSedentaryAlertVisible(false);
     }
   }, []);
@@ -197,7 +376,7 @@ export default function useGuardian({ isTimerActive = false, mode = 'focus' } = 
       clearTimeout(kickoff);
       clearInterval(timer);
     };
-  }, [evaluateOnce, guardianSettings, isTimerActive, mode]);
+  }, [evaluateOnce, guardianSettings, isTimerActive, mode, colorSnoozeUntil]);
 
   const dismissSedentaryAlert = useCallback(() => {
     passiveSeatedSecondsRef.current = 0;
@@ -218,10 +397,23 @@ export default function useGuardian({ isTimerActive = false, mode = 'focus' } = 
     meetingActive,
     micOrCamActive,
     circadianState,
+    colorSnoozed: colorSnoozeActive,
+    colorSnoozeRemainingMinutes,
+    toggleColorSnooze,
+    clearColorSnooze,
+    cycleNightColorMode,
     smartRestEnforced: smartRestEnforced && isTimerActive && mode !== 'focus',
     sedentaryAlertVisible: sedentaryAlertVisible && !isTimerActive,
     sedentaryMinutes,
     dismissSedentaryAlert,
     evaluateNow: evaluateOnce,
+    oledDimmer: {
+      enabled: oledDimmerEnabled,
+      percent: guardianSettings.oledDimmerPercent,
+      pureBlack: oledDimmerPureBlack,
+    },
+    toggleOledDimmer,
+    setOledDimmerPercent,
+    toggleOledPureBlack,
   };
 }

@@ -1,0 +1,207 @@
+/* ── Eye Care & Light Control Center Sheet ───────────────────── */
+.eyecare-sheet {
+  padding: 0 18px 16px;
+}
+
+.eyecare-sheet-status {
+  max-width: 34ch;
+}
+
+.eyecare-mode-group {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.eyecare-mode-btn {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-height: 52px;
+  padding: 8px 6px;
+  border-radius: 14px;
+  border: 1px solid var(--hairline);
+  background: var(--fill-1);
+  color: var(--ink);
+  cursor: pointer;
+  transition: background 0.2s var(--ease), border-color 0.2s var(--ease), color 0.2s var(--ease), transform 0.2s var(--ease-spring);
+}
+
+.eyecare-mode-btn:hover {
+  background: var(--fill-2);
+}
+
+.eyecare-mode-btn:active {
+  transform: scale(0.97);
+}
+
+.eyecare-mode-btn.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-ink);
+}
+
+.eyecare-mode-label {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.eyecare-mode-desc {
+  font-size: 0.6875rem;
+  font-weight: 500;
+  line-height: 1.2;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.eyecare-mode-btn.active .eyecare-mode-desc {
+  color: var(--on-ink);
+}
+
+.eyecare-day-hint {
+  margin-top: 8px;
+  font-size: 0.6875rem;
+  line-height: 1.4;
+  color: var(--ink-2);
+}
+
+.eyecare-slider-block {
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.eyecare-slider-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.eyecare-slider-label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.eyecare-slider-value {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.eyecare-warmth-slider {
+  width: 100%;
+}
+
+.eyecare-quick-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.eyecare-pill-btn {
+  position: relative;
+  min-height: 36px;
+  padding: 0 10px;
+  border-radius: 9999px;
+  border: 1px solid var(--hairline);
+  background: var(--fill-1);
+  color: var(--ink);
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.2s var(--ease), border-color 0.2s var(--ease), color 0.2s var(--ease), transform 0.2s var(--ease-spring);
+}
+
+.eyecare-pill-btn::after {
+  content: '';
+  position: absolute;
+  inset: -4px 0;
+}
+
+.eyecare-pill-btn:hover {
+  background: var(--fill-2);
+}
+
+.eyecare-pill-btn:active {
+  transform: scale(0.97);
+}
+
+.eyecare-pill-btn.active {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--on-ink);
+}
+
+.eyecare-dimmer-block {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.eyecare-dimmer-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.eyecare-dimmer-caption {
+  font-size: 0.6875rem;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.eyecare-dimmer-presets {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.eyecare-dimmer-btn {
+  position: relative;
+  height: 30px;
+  padding: 0 4px;
+  border-radius: 9px;
+  border: 1px solid var(--hairline);
+  background: var(--fill-1);
+  color: var(--ink-2);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.2s var(--ease), border-color 0.2s var(--ease), color 0.2s var(--ease);
+}
+
+.eyecare-dimmer-btn::after {
+  content: '';
+  position: absolute;
+  inset: -7px 0;
+}
+
+.eyecare-dimmer-btn:hover {
+  background: var(--fill-2);
+  color: var(--ink);
+}
+
+.eyecare-dimmer-btn.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-ink);
+}

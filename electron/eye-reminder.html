@@ -41,6 +41,7 @@
 
         /* A notification, not a dialog: one row, one glance. */
         .reminder-card {
+            position: relative;
             width: 328px;
             padding: 16px 20px 16px 16px;
             border-radius: 24px;
@@ -53,6 +54,35 @@
             align-items: center;
             gap: 16px;
             animation: slideIn 0.8s var(--ease) both;
+        }
+
+        .reminder-dismiss-btn {
+            position: absolute;
+            top: 10px;
+            right: 12px;
+            width: 24px;
+            height: 24px;
+            border: 0;
+            border-radius: 50%;
+            background: transparent;
+            color: var(--ink-3);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            pointer-events: auto;
+            transition: background 0.2s var(--ease), color 0.2s var(--ease);
+        }
+
+        .reminder-dismiss-btn::after {
+            content: '';
+            position: absolute;
+            inset: -8px;
+        }
+
+        .reminder-dismiss-btn:hover {
+            background: rgb(255 236 210 / 0.12);
+            color: var(--ink);
         }
 
         @keyframes slideIn {
@@ -182,6 +212,9 @@
                 <div class="countdown-text" id="countdown">20s</div>
             </div>
         </div>
+        <button type="button" class="reminder-dismiss-btn" id="dismissBtn" aria-label="關閉護眼提醒" title="提前關閉">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg>
+        </button>
     </div>
 
     <script>
@@ -194,8 +227,26 @@
         const eyeIcon = document.getElementById('eyeIcon');
 
         const CHECK_ICON = '<svg width="26" height="26" viewBox="0 0 24 24" style="stroke-width:2"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+        const dismissBtn = document.getElementById('dismissBtn');
 
         let remaining = DURATION;
+        let closed = false;
+
+        function closeReminder() {
+            if (closed) return;
+            closed = true;
+            clearInterval(interval);
+            card.classList.add('fade-out');
+            setTimeout(() => {
+                if (window.eyeReminderAPI?.close) {
+                    window.eyeReminderAPI.close();
+                }
+            }, 500);
+        }
+
+        if (dismissBtn) {
+            dismissBtn.addEventListener('click', closeReminder);
+        }
 
         const interval = setInterval(() => {
             remaining--;

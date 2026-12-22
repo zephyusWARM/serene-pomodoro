@@ -2,15 +2,17 @@ import { useEffect, useRef } from 'react';
 
 /**
  * AmbientPlayer — Web Audio API synthesis
- * Rain  : low-pass white noise
- * Forest: brownian noise + bandpass
+ * Rain  : Paul Kellet 1/f pink noise + gentle highpass/lowpass (warm organic rainfall)
+ * Forest: brownian noise + bandpass with slow 0.12 Hz LFO wind breathing
  * Café  : mid-range bandpass noise
  *
- * To swap in real MP3s later, replace createNoiseNodes()
- * with: audio.src = '/sounds/rain.mp3'; audio.loop = true;
+ * Each sound effect invocation owns and cleans up its own node graph to avoid cross-fade races,
+ * leaks, or pops across rapid switches and unmount.
  */
 
-const FADE_MS = 900;
+const FADE_SEC = 0.45;
+const CLEANUP_MS = 520;
+const BASE_VOL = { rain: 0.24, forest: 0.20, cafe: 0.16 };
 
 function createNoiseNodes(ctx, type) {
   const bufferSize = ctx.sampleRate * 3;
@@ -18,7 +20,19 @@ function createNoiseNodes(ctx, type) {
   const data = buffer.getChannelData(0);
 
   if (type === 'rain') {
-    for (let i = 0; i < bufferSize; i++) data[i] = Math.random() * 2 - 1;
+    // Paul Kellet's refined 7-state pink noise filter for natural, non-fatiguing rain
+    let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+    for (let i = 0; i < bufferSize; i++) {
+      const white = Math.random() * 2 - 1;
+      b0 = 0.99886 * b0 + white * 0.0555179;
+      b1 = 0.99332 * b1 + white * 0.0750759;
+      b2 = 0.96900 * b2 + white * 0.1538520;
+      b3 = 0.86650 * b3 + white * 0.3104856;
+      b4 = 0.55000 * b4 + white * 0.5329522;
+      b5 = -0.7616 * b5 - white * 0.0168980;
+      data[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.11;
+      b6 = white * 0.115926;
+    }
   } else if (type === 'forest') {
     let last = 0;
     for (let i = 0; i < bufferSize; i++) {
@@ -37,100 +51,157 @@ function createNoiseNodes(ctx, type) {
   const gain = ctx.createGain();
   gain.gain.setValueAtTime(0, ctx.currentTime);
 
+  const filters = [];
+  let lfo = null;
+  let lfoGain = null;
+
   if (type === 'rain') {
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'highpass'; hp.frequency.value = 110; hp.Q.value = 0.5;
     const lp = ctx.createBiquadFilter();
-    lp.type = 'lowpass'; lp.frequency.value = 1600; lp.Q.value = 0.3;
-    src.connect(lp); lp.connect(gain);
+    lp.type = 'lowpass'; lp.frequency.value = 1850; lp.Q.value = 0.4;
+    filters.push(hp, lp);
+    src.connect(hp); hp.connect(lp); lp.connect(gain);
   } else if (type === 'forest') {
     const bp = ctx.createBiquadFilter();
-    bp.type = 'bandpass'; bp.frequency.value = 700; bp.Q.value = 0.9;
+    bp.type = 'bandpass'; bp.frequency.value = 680; bp.Q.value = 0.85;
     const lp = ctx.createBiquadFilter();
     lp.type = 'lowpass'; lp.frequency.value = 2400;
+    filters.push(bp, lp);
+    lfo = ctx.createOscillator();
+    lfo.type = 'sine';
+    lfo.frequency.value = 0.12;
+    lfoGain = ctx.createGain();
+    lfoGain.gain.value = 140;
+    lfo.connect(lfoGain);
+    lfoGain.connect(bp.frequency);
+    lfo.start();
     src.connect(bp); bp.connect(lp); lp.connect(gain);
   } else { // cafe — warmer band
     const bp = ctx.createBiquadFilter();
     bp.type = 'bandpass'; bp.frequency.value = 1000; bp.Q.value = 1.0;
     const lp = ctx.createBiquadFilter();
     lp.type = 'lowpass'; lp.frequency.value = 3200;
+    filters.push(bp, lp);
     src.connect(bp); bp.connect(lp); lp.connect(gain);
   }
 
-  return { src, gain };
+  return { src, gain, lfo, lfoGain, filters };
 }
 
-const TARGET_VOL = { rain: 0.22, forest: 0.18, cafe: 0.14 };
+function teardownGraph(graph) {
+  if (!graph) return;
+  const { src, gain, lfo, lfoGain, filters = [] } = graph;
+  try { src?.stop(); } catch { /* ignore already stopped */ }
+  try { lfo?.stop(); } catch { /* ignore already stopped */ }
+  try { src?.disconnect(); } catch { /* ignore */ }
+  try { lfo?.disconnect(); } catch { /* ignore */ }
+  try { lfoGain?.disconnect(); } catch { /* ignore */ }
+  for (const node of filters) {
+    try { node?.disconnect(); } catch { /* ignore */ }
+  }
+  try { gain?.disconnect(); } catch { /* ignore */ }
+}
 
-const AmbientPlayer = ({ sound }) => {
-  // Single ref holds all live audio state
-  const stateRef = useRef({ ctx: null, src: null, gain: null, fadeTimer: null });
+function computeTargetGain(type, vol, isSoft) {
+  const safeVol = Math.min(1, Math.max(0.1, Number.isFinite(vol) ? vol : 0.7));
+  const base = BASE_VOL[type] ?? 0.18;
+  return base * safeVol * (isSoft ? 0.55 : 1);
+}
+
+const AmbientPlayer = ({ sound, volume = 0.7, soften = false }) => {
+  const ctxRef = useRef(null);
+  const activeAudioRef = useRef(null);
+  const volRef = useRef({ volume, soften });
 
   useEffect(() => {
-    const s = stateRef.current;
+    volRef.current = { volume, soften };
+  }, [volume, soften]);
 
-    // — Cancel any pending fade timer —
-    if (s.fadeTimer) { clearTimeout(s.fadeTimer); s.fadeTimer = null; }
-
-    // — Stop previous node (hard stop after fade) —
-    if (s.gain && s.ctx) {
-      const now = s.ctx.currentTime;
-      s.gain.gain.cancelScheduledValues(now);
-      s.gain.gain.setValueAtTime(s.gain.gain.value, now);
-      s.gain.gain.linearRampToValueAtTime(0, now + FADE_MS / 1000);
-      const prevSrc = s.src;
-      s.fadeTimer = setTimeout(() => {
-        try {
-          prevSrc.stop();
-        } catch {
-          // ignore already stopped audio
-        }
-      }, FADE_MS + 50);
+  useEffect(() => {
+    if (!sound || sound === 'none') {
+      activeAudioRef.current = null;
+      return undefined;
     }
-    s.src = null; s.gain = null;
 
-    // — Silence mode: just fade out above, done —
-    if (!sound || sound === 'none') return;
-
-    // — Create / resume AudioContext —
-    if (!s.ctx || s.ctx.state === 'closed') {
-      s.ctx = new (window.AudioContext || window.webkitAudioContext)();
+    let ctx = ctxRef.current;
+    try {
+      if (!ctx || ctx.state === 'closed') {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return undefined;
+        ctx = new AudioCtx();
+        ctxRef.current = ctx;
+      }
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
+    } catch {
+      return undefined;
     }
-    const ctx = s.ctx;
-    if (ctx.state === 'suspended') ctx.resume();
 
-    // — Build new noise node —
-    const { src, gain } = createNoiseNodes(ctx, sound);
-    gain.connect(ctx.destination);
-    src.start(0, Math.random() * 2);
+    let graph = null;
+    try {
+      graph = createNoiseNodes(ctx, sound);
+      graph.gain.connect(ctx.destination);
+      graph.src.start(0, Math.random() * 2);
+      const now = ctx.currentTime;
+      const target = computeTargetGain(sound, volRef.current.volume, volRef.current.soften);
+      graph.gain.gain.setValueAtTime(0, now);
+      graph.gain.gain.linearRampToValueAtTime(target, now + FADE_SEC);
+    } catch {
+      teardownGraph(graph);
+      return undefined;
+    }
 
-    // Fade in
-    const now = ctx.currentTime;
-    gain.gain.setValueAtTime(0, now);
-    gain.gain.linearRampToValueAtTime(TARGET_VOL[sound] ?? 0.18, now + FADE_MS / 1000);
+    const session = { ctx, gain: graph.gain, sound };
+    activeAudioRef.current = session;
 
-    s.src = src; s.gain = gain;
-
-    // Cleanup runs when sound changes or component unmounts
     return () => {
-      if (s.fadeTimer) {
-        clearTimeout(s.fadeTimer);
-        s.fadeTimer = null;
+      if (activeAudioRef.current === session) {
+        activeAudioRef.current = null;
       }
-      if (s.gain && s.ctx) {
-        const t = s.ctx.currentTime;
-        s.gain.gain.cancelScheduledValues(t);
-        s.gain.gain.setValueAtTime(s.gain.gain.value, t);
-        s.gain.gain.linearRampToValueAtTime(0, t + 0.5);
-        const dying = s.src;
-        setTimeout(() => {
-          try {
-            dying.stop();
-          } catch {
-            // ignore
-          }
-        }, 600);
+      try {
+        if (ctx.state !== 'closed') {
+          const t = ctx.currentTime;
+          graph.gain.gain.cancelScheduledValues(t);
+          graph.gain.gain.setValueAtTime(graph.gain.gain.value, t);
+          graph.gain.gain.linearRampToValueAtTime(0, t + FADE_SEC);
+        }
+      } catch {
+        // ignore audio scheduling errors during teardown
       }
+      const dyingGraph = graph;
+      setTimeout(() => {
+        teardownGraph(dyingGraph);
+      }, CLEANUP_MS);
     };
   }, [sound]);
+
+  // Smooth live volume / break-softening adjustment without recreating audio buffers
+  useEffect(() => {
+    const active = activeAudioRef.current;
+    if (!active || !active.ctx || active.ctx.state === 'closed') return;
+    try {
+      const now = active.ctx.currentTime;
+      const target = computeTargetGain(active.sound, volume, soften);
+      active.gain.gain.cancelScheduledValues(now);
+      active.gain.gain.setValueAtTime(active.gain.gain.value, now);
+      active.gain.gain.linearRampToValueAtTime(target, now + 0.4);
+    } catch {
+      // ignore if audio context closed mid-transition
+    }
+  }, [volume, soften]);
+
+  // Close AudioContext on unmount after fade-out completes
+  useEffect(() => () => {
+    const ctx = ctxRef.current;
+    ctxRef.current = null;
+    if (ctx && ctx.state !== 'closed') {
+      setTimeout(() => {
+        ctx.close().catch(() => {});
+      }, CLEANUP_MS + 60);
+    }
+  }, []);
 
   return null;
 };

@@ -5,7 +5,13 @@ import {
   ShortBreakIcon,
   LongBreakIcon,
   SparkleIcon,
+  MoonDimIcon,
 } from './Icons';
+import {
+  estimateColorTempKelvin,
+  formatOledLuminanceLabel,
+  formatWarmthKelvinLabel,
+} from '../utils/guardian';
 import './Settings.css';
 
 const ToggleRow = ({ id, label, desc, checked, onToggle }) => (
@@ -38,6 +44,10 @@ const Settings = ({
   circadianState,
   meetingActive,
   micOrCamActive,
+  oledDimmer,
+  onToggleOledDimmer,
+  onSetOledDimmerPercent,
+  onToggleOledPureBlack,
 }) => {
   const [isOpen, setIsOpen] = React.useState(false);
   const panelRef = useRef(null);
@@ -197,8 +207,36 @@ const Settings = ({
                   onChange={(e) => onUpdate(key, Number(e.target.value))}
                 />
                 <span className="duration-value">{value}m</span>
-              </div>
+          </div>
             ))}
+
+            {guardianSettings && onUpdateGuardian && (
+              <div className="ambient-settings-block">
+                <div className="duration-row">
+                  <span className="duration-name">白噪音音量</span>
+                  <input
+                    type="range"
+                    aria-label="白噪音音量"
+                    aria-valuetext={`${guardianSettings.ambientVolume ?? 70}%`}
+                    className="duration-slider"
+                    min={10}
+                    max={100}
+                    step={5}
+                    value={guardianSettings.ambientVolume ?? 70}
+                    style={{ '--pct': `${(((guardianSettings.ambientVolume ?? 70) - 10) / 90) * 100}%` }}
+                    onChange={(e) => onUpdateGuardian('ambientVolume', Number(e.target.value))}
+                  />
+                  <span className="duration-value">{guardianSettings.ambientVolume ?? 70}%</span>
+                </div>
+                <ToggleRow
+                  id="toggle-ambient-soften"
+                  label="休息時柔化音量"
+                  desc="休息階段自動降低白噪音約 45%"
+                  checked={Boolean(guardianSettings.ambientBreakSoften)}
+                  onToggle={(v) => onUpdateGuardian('ambientBreakSoften', v)}
+                />
+              </div>
+            )}
           </div>
 
           {guardianSettings && onUpdateGuardian && (
@@ -208,51 +246,212 @@ const Settings = ({
                 {circadianState?.label ? ` · ${circadianState.label}` : ''}
               </div>
 
-              <ToggleRow
-                id="toggle-circadian"
-                label="日落退色與強制黑白"
-                desc="無需啟動計時，到點自動守護"
-                checked={guardianSettings.circadianEnabled}
-                onToggle={(v) => onUpdateGuardian('circadianEnabled', v)}
-              />
+              {oledDimmer && onToggleOledDimmer && onSetOledDimmerPercent && (
+                <div className="dimmer-card">
+                  <ToggleRow
+                    id="toggle-oled-dimmer"
+                    label="OLED 護眼調暗"
+                    desc="純黑遮罩壓低發光，不影響截圖與自動化 (Ctrl+Alt+0)"
+                    checked={oledDimmer.enabled}
+                    onToggle={(v) => onToggleOledDimmer(v)}
+                  />
 
-              {guardianSettings.circadianEnabled && (
-                <div className="time-range-row">
-                  <label className="time-field">
-                    <span className="time-field-label">開始退色</span>
+                  <div className="duration-row dimmer-slider-row">
+                    <span className="duration-name dimmer-name">
+                      <MoonDimIcon size={14} className="duration-icon" />
+                      調暗強度
+                    </span>
                     <input
-                      type="time"
-                      className="time-input"
-                      aria-label="開始日落退色時間"
-                      value={guardianSettings.windDownStart}
-                      onChange={(e) => onUpdateGuardian('windDownStart', e.target.value)}
+                      type="range"
+                      aria-label="螢幕調暗強度"
+                      aria-valuetext={
+                        oledDimmer.pureBlack
+                          ? '100% 純黑無光'
+                          : `${oledDimmer.percent}%（${formatOledLuminanceLabel(oledDimmer.percent)}）`
+                      }
+                      className="duration-slider dimmer-slider"
+                      min={10}
+                      max={92}
+                      step={1}
+                      value={oledDimmer.percent}
+                      style={{ '--pct': `${((oledDimmer.percent - 10) / (92 - 10)) * 100}%` }}
+                      onChange={(e) => onSetOledDimmerPercent(Number(e.target.value), true)}
                     />
-                  </label>
-                  <label className="time-field">
-                    <span className="time-field-label">強制黑白</span>
-                    <input
-                      type="time"
-                      className="time-input"
-                      aria-label="強制電腦黑白時間"
-                      value={guardianSettings.grayscaleAt}
-                      onChange={(e) => onUpdateGuardian('grayscaleAt', e.target.value)}
-                    />
-                  </label>
+                    <span className="duration-value">
+                      {oledDimmer.pureBlack ? '100%' : `${oledDimmer.percent}%`}
+                    </span>
+                  </div>
+
+                  <div className="dimmer-luma-caption">
+                    {oledDimmer.enabled
+                      ? (oledDimmer.pureBlack
+                          ? '目前：OLED 純黑無光（按 Ctrl+Alt+0 或 Ctrl+Alt+B 恢復）'
+                          : `目前：${formatOledLuminanceLabel(oledDimmer.percent)}`)
+                      : `預覽：${formatOledLuminanceLabel(oledDimmer.percent)}（尚未開啟）`}
+                  </div>
+
+                  <div className="dimmer-presets" role="group" aria-label="調暗快速預設">
+                    {[
+                      { value: 50, label: '1/5' },
+                      { value: 65, label: '1/10' },
+                      { value: 80, label: '極暗' },
+                      { value: 90, label: '超微光' },
+                    ].map(({ value, label }) => {
+                      const active = oledDimmer.enabled && !oledDimmer.pureBlack && oledDimmer.percent === value;
+                      return (
+                        <button
+                          key={value}
+                          type="button"
+                          className={`dimmer-preset-btn${active ? ' active' : ''}`}
+                          aria-pressed={active}
+                          onClick={() => onSetOledDimmerPercent(value, true)}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                    {onToggleOledPureBlack && (
+                      <button
+                        type="button"
+                        className={`dimmer-preset-btn pure-black${oledDimmer.enabled && oledDimmer.pureBlack ? ' active' : ''}`}
+                        aria-pressed={oledDimmer.enabled && oledDimmer.pureBlack}
+                        onClick={onToggleOledPureBlack}
+                        title="切換 100% OLED 純黑無光 (Ctrl+Alt+B)"
+                      >
+                        純黑
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="dimmer-safety-note">
+                    重啟自動恢復正常亮度 · 隨時按 Ctrl+Alt+0 立即恢復
+                  </div>
                 </div>
               )}
 
-              <ToggleRow
-                id="toggle-flux-warmth"
-                label="內建日落暖光（取代 f.lux）"
-                desc="18:00 起減藍光，黑白時保持純淨無偏黃"
-                checked={guardianSettings.fluxWarmthEnabled}
-                onToggle={(v) => onUpdateGuardian('fluxWarmthEnabled', v)}
-              />
+              <div className="eyecare-settings-card">
+                <ToggleRow
+                  id="toggle-circadian"
+                  label="夜間自動護眼排程"
+                  desc="無需啟動計時，依作息自動護眼"
+                  checked={guardianSettings.circadianEnabled}
+                  onToggle={(v) => onUpdateGuardian('circadianEnabled', v)}
+                />
+
+                <div className="eyecare-settings-group">
+                  <div className="eyecare-settings-sublabel">夜間護眼色彩模式</div>
+                  <div className="segmented-pills three-col" role="group" aria-label="夜間護眼色彩模式">
+                    {[
+                      { id: 'warm-color', label: '純濾藍光' },
+                      { id: 'soft-desat', label: '柔彩減光' },
+                      { id: 'grayscale', label: '漸進黑白' },
+                    ].map(({ id, label }) => {
+                      const active = (guardianSettings.nightColorMode || 'grayscale') === id;
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          className={`pill-option-btn${active ? ' active' : ''}`}
+                          aria-pressed={active}
+                          onClick={() => onUpdateGuardian('nightColorMode', id)}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="duration-row">
+                  <span className="duration-name">濾藍光色溫</span>
+                  <input
+                    type="range"
+                    aria-label="濾藍光色溫"
+                    aria-valuetext={`${guardianSettings.warmthIntensity ?? 65}%（${formatWarmthKelvinLabel(guardianSettings.warmthIntensity ?? 65)}）`}
+                    className="duration-slider"
+                    min={10}
+                    max={100}
+                    step={1}
+                    value={guardianSettings.warmthIntensity ?? 65}
+                    style={{ '--pct': `${(((guardianSettings.warmthIntensity ?? 65) - 10) / 90) * 100}%` }}
+                    onChange={(e) => onUpdateGuardian('warmthIntensity', Number(e.target.value))}
+                  />
+                  <span className="duration-value">
+                    {estimateColorTempKelvin((guardianSettings.warmthIntensity ?? 65) / 100)}K
+                  </span>
+                </div>
+
+                <ToggleRow
+                  id="toggle-always-warm"
+                  label="全時立即濾藍光"
+                  desc="白天也套用舒適琥珀濾藍光（保留全彩）"
+                  checked={guardianSettings.alwaysWarmEnabled}
+                  onToggle={(v) => onUpdateGuardian('alwaysWarmEnabled', v)}
+                />
+
+                {((guardianSettings.nightColorMode || 'grayscale') === 'grayscale' ||
+                  (guardianSettings.smartRestEnabled && (guardianSettings.smartRestMode || 'grayscale') === 'grayscale')) && (
+                  <ToggleRow
+                    id="toggle-grayscale-warmth"
+                    label="黑白模式疊加濾藍光"
+                    desc="深夜黑白呈暖紙墨色，持續阻隔藍光"
+                    checked={guardianSettings.grayscaleWarmthEnabled}
+                    onToggle={(v) => onUpdateGuardian('grayscaleWarmthEnabled', v)}
+                  />
+                )}
+
+                {guardianSettings.circadianEnabled && (
+                  <div className="time-range-row three-col">
+                    <label className="time-field">
+                      <span className="time-field-label">開始夜間</span>
+                      <input
+                        type="time"
+                        className="time-input"
+                        aria-label="開始日落退色時間"
+                        value={guardianSettings.windDownStart}
+                        onChange={(e) => onUpdateGuardian('windDownStart', e.target.value)}
+                      />
+                    </label>
+                    <label className="time-field">
+                      <span className="time-field-label">
+                        {(guardianSettings.nightColorMode || 'grayscale') === 'grayscale'
+                          ? '強制黑白'
+                          : '深夜加深'}
+                      </span>
+                      <input
+                        type="time"
+                        className="time-input"
+                        aria-label="強制電腦黑白時間"
+                        value={guardianSettings.grayscaleAt}
+                        onChange={(e) => onUpdateGuardian('grayscaleAt', e.target.value)}
+                      />
+                    </label>
+                    <label className="time-field">
+                      <span className="time-field-label">晨間恢復</span>
+                      <input
+                        type="time"
+                        className="time-input"
+                        aria-label="晨間恢復原色時間"
+                        value={guardianSettings.wakeTime}
+                        onChange={(e) => onUpdateGuardian('wakeTime', e.target.value)}
+                      />
+                    </label>
+                  </div>
+                )}
+
+                <ToggleRow
+                  id="toggle-flux-warmth"
+                  label="日落暖光曲線（18:00 起）"
+                  desc="傍晚先柔和暖化，銜接夜間護眼時段"
+                  checked={guardianSettings.fluxWarmthEnabled}
+                  onToggle={(v) => onUpdateGuardian('fluxWarmthEnabled', v)}
+                />
+              </div>
 
               <ToggleRow
                 id="toggle-lunch-gray"
-                label="午休黑白時段 (12:10–13:00)"
-                desc="中午暫離螢幕吃飯休息"
+                label={`午休護眼時段 (${guardianSettings.lunchStart}–${guardianSettings.lunchEnd})`}
+                desc="依上方夜間色彩模式溫柔提醒午休"
                 checked={guardianSettings.lunchGrayscaleEnabled}
                 onToggle={(v) => onUpdateGuardian('lunchGrayscaleEnabled', v)}
               />
@@ -260,10 +459,35 @@ const Settings = ({
               <ToggleRow
                 id="toggle-smart-rest"
                 label="智慧休息監督"
-                desc="休息時若持續打字滑鼠，畫面自動轉黑白"
+                desc="休息時若持續打字滑鼠，自動提醒暫停"
                 checked={guardianSettings.smartRestEnabled}
                 onToggle={(v) => onUpdateGuardian('smartRestEnabled', v)}
               />
+
+              {guardianSettings.smartRestEnabled && (
+                <div className="eyecare-settings-inline-row">
+                  <span className="eyecare-settings-sublabel">提醒方式</span>
+                  <div className="segmented-pills two-col" role="group" aria-label="智慧休息提醒方式">
+                    {[
+                      { id: 'grayscale', label: '轉黑白' },
+                      { id: 'warm-dim', label: '暖光微暗' },
+                    ].map(({ id, label }) => {
+                      const active = (guardianSettings.smartRestMode || 'grayscale') === id;
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          className={`pill-option-btn${active ? ' active' : ''}`}
+                          aria-pressed={active}
+                          onClick={() => onUpdateGuardian('smartRestMode', id)}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               <ToggleRow
                 id="toggle-meeting-manual"
@@ -294,12 +518,34 @@ const Settings = ({
                 checked={guardianSettings.sedentaryRadarEnabled}
                 onToggle={(v) => onUpdateGuardian('sedentaryRadarEnabled', v)}
               />
+
+              {guardianSettings.sedentaryRadarEnabled && (
+                <div className="eyecare-settings-inline-row">
+                  <span className="eyecare-settings-sublabel">久坐提醒</span>
+                  <div className="segmented-pills four-col" role="group" aria-label="久坐提醒時長">
+                    {[30, 45, 60, 90].map((mins) => {
+                      const active = guardianSettings.sedentaryLimitMinutes === mins;
+                      return (
+                        <button
+                          key={mins}
+                          type="button"
+                          className={`pill-option-btn${active ? ' active' : ''}`}
+                          aria-pressed={active}
+                          onClick={() => onUpdateGuardian('sedentaryLimitMinutes', mins)}
+                        >
+                          {mins}m
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
           <div className="setting-info">
             <SparkleIcon size={11} className="info-icon" />
-            <span>每累積 20 分鐘專注觸發護眼遠眺，島嶼模式按住 Alt+Ctrl 可滑鼠穿透</span>
+            <span>每累積 20 分鐘專注觸發護眼遠眺 · Ctrl+Alt+N 切換護眼色彩 · 島嶼按住 Alt 穿透</span>
           </div>
         </div>
       )}

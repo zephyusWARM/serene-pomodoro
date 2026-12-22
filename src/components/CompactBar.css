@@ -67,6 +67,9 @@
   font-weight: 500;
   line-height: 1;
   color: var(--ink-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .compact-play {
@@ -112,4 +115,9 @@
 .compact-expand {
   width: 26px;
   height: 26px;
+}
+
+.compact-dodge::after,
+.compact-expand::after {
+  inset: -9px -3px;
 }

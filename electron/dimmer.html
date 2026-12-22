@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Serene Guardian - OLED Dimmer</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            pointer-events: none !important;
+            user-select: none !important;
+        }
+
+        html, body {
+            width: 100vw;
+            height: 100vh;
+            overflow: hidden;
+            background: transparent !important;
+            font-family: 'Microsoft JhengHei UI', 'Microsoft JhengHei', 'PingFang TC', 'Noto Sans TC', system-ui, -apple-system, sans-serif;
+        }
+
+        #veil {
+            position: fixed;
+            inset: 0;
+            background: #000;
+            opacity: 0;
+            transition: opacity 0.12s ease;
+        }
+
+        #notice {
+            position: fixed;
+            left: 50%;
+            bottom: 44px;
+            transform: translateX(-50%) translateY(6px);
+            padding: 8px 18px;
+            border-radius: 9999px;
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            background: rgba(24, 24, 24, 0.92);
+            color: #b0b0b0;
+            font-size: 13px;
+            font-weight: 500;
+            letter-spacing: 0.01em;
+            white-space: nowrap;
+            opacity: 0;
+            transition: opacity 0.18s ease, transform 0.18s ease;
+        }
+
+        #notice.visible {
+            opacity: 1;
+            transform: translateX(-50%) translateY(0);
+        }
+    </style>
+</head>
+<body>
+    <div id="veil"></div>
+    <div id="notice" role="status" aria-live="polite"></div>
+
+    <script>
+        const veil = document.getElementById('veil');
+        const notice = document.getElementById('notice');
+        let noticeTimer = null;
+
+        function applyUpdate(data) {
+            if (!data || typeof data !== 'object') return;
+            if (typeof data.opacity === 'number' && Number.isFinite(data.opacity)) {
+                const clamped = Math.min(1, Math.max(0, data.opacity));
+                veil.style.opacity = String(clamped);
+            }
+
+            if (noticeTimer) {
+                clearTimeout(noticeTimer);
+                noticeTimer = null;
+            }
+
+            const text = typeof data.noticeText === 'string' ? data.noticeText.trim() : '';
+            if (text) {
+                notice.textContent = text;
+                notice.classList.add('visible');
+                noticeTimer = setTimeout(() => {
+                    notice.classList.remove('visible');
+                    noticeTimer = null;
+                }, 1900);
+            } else {
+                notice.classList.remove('visible');
+            }
+        }
+
+        if (window.dimmerAPI && typeof window.dimmerAPI.onUpdate === 'function') {
+            window.dimmerAPI.onUpdate(applyUpdate);
+        }
+    </script>
+</body>
+</html>

@@ -21,7 +21,7 @@ const describe = ({ weekTotal, streak }) => {
   return `這週完成 ${weekTotal} 段專注${streakText}。`;
 };
 
-function TodaySheetContent({ todayCount, onClose, onOpenShutdown }) {
+function TodaySheetContent({ todayCount, focusDuration = 25, onClose, onOpenShutdown }) {
   const dialogRef = useRef(null);
   useDialogFocus(dialogRef, true);
 
@@ -87,7 +87,7 @@ function TodaySheetContent({ todayCount, onClose, onOpenShutdown }) {
                   className="week-day-btn"
                   onClick={() => setSelectedDayKey(day.key)}
                   aria-pressed={isSelected}
-                  aria-label={`檢視 ${WEEKDAY_LONG[day.weekday]}${day.isToday ? '（今天）' : ''} 紀錄`}
+                  aria-label={`檢視 ${WEEKDAY_LONG[day.weekday]}${day.isToday ? '（今天）' : ''} ${day.count} 段紀錄`}
                 >
                   <span className="week-count" aria-hidden="true">{day.count > 0 ? day.count : ''}</span>
                   <span className="week-track" aria-hidden="true">
@@ -106,6 +106,19 @@ function TodaySheetContent({ todayCount, onClose, onOpenShutdown }) {
         <div className="sheet-today-row">
           <p className="sheet-today">
             今日 <span className="sheet-today-count">{todayCount}</span> 段
+            {todayCount > 0 && (
+              <span className="sheet-today-estimate">
+                {(() => {
+                  const mins = Math.round(todayCount * (focusDuration || 25));
+                  if (mins >= 60) {
+                    const h = Math.floor(mins / 60);
+                    const m = mins % 60;
+                    return m > 0 ? ` · 約 ${h}h ${m}m` : ` · 約 ${h}h`;
+                  }
+                  return ` · 約 ${mins}m`;
+                })()}
+              </span>
+            )}
           </p>
           {onOpenShutdown && (
             <button
@@ -140,11 +153,12 @@ function TodaySheetContent({ todayCount, onClose, onOpenShutdown }) {
   );
 }
 
-export default function TodaySheet({ visible, todayCount, onClose, onOpenShutdown }) {
+export default function TodaySheet({ visible, todayCount, focusDuration = 25, onClose, onOpenShutdown }) {
   if (!visible) return null;
   return (
     <TodaySheetContent
       todayCount={todayCount}
+      focusDuration={focusDuration}
       onClose={onClose}
       onOpenShutdown={onOpenShutdown}
     />

@@ -239,8 +239,8 @@ test('twenty elapsed minutes trigger real reminder and reset re-arms it; suspend
   expect(await page.evaluate(() => localStorage.getItem('zen-garden-stats'))).toBeNull();
 });
 
-// The widget itself: break glow and reminder windows can be listed first while they are open.
-const mainWindow = async () => (await windows()).find(w => !/break-glow|eye-reminder|overlay/.test(w.url));
+// The widget itself: break glow, reminder, overlay, and dimmer windows can be listed first while they are open.
+const mainWindow = async () => (await windows()).find(w => !/break-glow|eye-reminder|overlay|dimmer/.test(w.url));
 const mainBounds = async () => (await mainWindow()).bounds;
 
 test('island mode resizes the real window, keeps counting, and expands back', async () => {
@@ -497,4 +497,118 @@ test('sedentary radar, evening shutdown ritual persistence, and island dodge & g
   await expect.poll(async () => (await page.evaluate(() => window.electronAPI.getSystemTelemetry())).islandGhost).toBe(true);
   await page.evaluate(() => window.electronAPI.setIslandGhost(false));
   await expect.poll(async () => (await page.evaluate(() => window.electronAPI.getSystemTelemetry())).islandGhost).toBe(false);
+});
+
+test('OLED dimmer UI creates click-through dimmer window, passes WCAG AA, and resets on restart', async () => {
+  await expect.poll(async () => (await windows()).filter(w => w.url.includes('dimmer')).length).toBe(0);
+
+  const quickBtn = page.locator('.dimmer-quick-btn');
+  await expect(quickBtn).toHaveAttribute('aria-pressed', 'false');
+  await quickBtn.click();
+  await expect(quickBtn).toHaveAttribute('aria-pressed', 'true');
+  await expect(quickBtn).toContainText('65%');
+
+  await expect.poll(async () => (await windows()).filter(w => w.url.includes('dimmer')).length).toBeGreaterThan(0);
+  const dimmerWin = (await windows()).find(w => w.url.includes('dimmer'));
+  expect(dimmerWin).toMatchObject({ focusable: false, top: true, isolated: true, node: false });
+  await capture('oled-dimmer-active');
+
+  await page.getByRole('button', { name: '偏好設定', exact: true }).click();
+  const dimmerSlider = page.getByRole('slider', { name: '螢幕調暗強度' });
+  await expect(dimmerSlider).toHaveValue('65');
+
+  await page.evaluate(axe.source);
+  const settingsAxe = await page.evaluate(() =>
+    window.axe.run(document, { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21aa'] } })
+  );
+  await writeFile('artifacts/electron/axe-settings-dimmer.json', JSON.stringify(settingsAxe, null, 2));
+  expect(settingsAxe.violations, 'settings with dimmer active WCAG violations').toEqual([]);
+
+  await page.getByRole('button', { name: '極暗' }).click();
+  await expect(dimmerSlider).toHaveValue('80');
+  await expect(quickBtn).toContainText('80%');
+
+  await page.getByRole('button', { name: '1/10' }).click();
+  await expect(dimmerSlider).toHaveValue('65');
+
+  await page.keyboard.press('Escape');
+  await quickBtn.click();
+  await expect(quickBtn).toHaveAttribute('aria-pressed', 'false');
+  await expect.poll(async () => (await windows()).filter(w => w.url.includes('dimmer')).length).toBe(0);
+
+  // Enable at 80% before restart; fresh restart must stay safe (0 dimmer windows) while preserving percent preference
+  await page.getByRole('button', { name: '偏好設定', exact: true }).click();
+  await page.getByRole('button', { name: '極暗' }).click();
+  await expect.poll(async () => (await windows()).filter(w => w.url.includes('dimmer')).length).toBeGreaterThan(0);
+
+  await app.close();
+  await launch();
+  await dismissMorning();
+
+  await expect.poll(async () => (await windows()).filter(w => w.url.includes('dimmer')).length).toBe(0);
+  await expect(page.locator('.dimmer-quick-btn')).toHaveAttribute('aria-pressed', 'false');
+  await page.getByRole('button', { name: '偏好設定', exact: true }).click();
+  await expect(page.getByRole('slider', { name: '螢幕調暗強度' })).toHaveValue('80');
+});
+
+test('night eye-care control center switches between pure blue-light filter, soft desat, grayscale, all-day warm and 30m color snooze with zero WCAG violations', async () => {
+  await jumpToLocalTime(0, 20);
+  await expect.poll(async () => (await page.evaluate(() => window.electronAPI.getSystemTelemetry())).colorState)
+    .toMatchObject({ phase: 'midnight-grayscale', saturation: 0 });
+
+  const opener = page.locator('.eyecare-quick-btn');
+  await opener.click();
+  const sheet = page.getByRole('dialog', { name: '護眼與光線' });
+  await expect(sheet).toBeVisible();
+
+  await page.evaluate(axe.source);
+  const sheetAxe = await page.evaluate(() =>
+    window.axe.run(document, { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21aa'] } })
+  );
+  await writeFile('artifacts/electron/axe-eyecare-sheet.json', JSON.stringify(sheetAxe, null, 2));
+  expect(sheetAxe.violations, 'eye-care sheet WCAG violations').toEqual([]);
+  await capture('eyecare-sheet');
+
+  // Switch to Pure Blue-Light Filter (NO grayscale!)
+  await sheet.getByRole('button', { name: /純濾藍光/ }).click();
+  await expect.poll(async () => {
+    const c = (await page.evaluate(() => window.electronAPI.getSystemTelemetry())).colorState;
+    return c.phase === 'midnight-warm' && c.saturation === 1 && c.warmth > 0.5;
+  }).toBe(true);
+
+  // Switch to Soft Desaturation (35% color retained + warmth)
+  await sheet.getByRole('button', { name: /柔彩減光/ }).click();
+  await expect.poll(async () => (await page.evaluate(() => window.electronAPI.getSystemTelemetry())).colorState)
+    .toMatchObject({ phase: 'midnight-soft', saturation: 0.35 });
+
+  // 30m color snooze temporarily restores pure original color, then resumes
+  await sheet.getByRole('button', { name: '暫停變色 30m' }).click();
+  await expect.poll(async () => (await page.evaluate(() => window.electronAPI.getSystemTelemetry())).colorState)
+    .toMatchObject({ phase: 'color-snoozed', saturation: 1, warmth: 0 });
+  await sheet.getByRole('button', { name: /恢復護眼/ }).click();
+  await expect.poll(async () => (await page.evaluate(() => window.electronAPI.getSystemTelemetry())).colorState)
+    .toMatchObject({ phase: 'midnight-soft', saturation: 0.35 });
+
+  // Move to daytime and enable All-Day Blue-Light Filter with custom warmth intensity
+  await jumpToLocalTime(14, 0);
+  await sheet.getByRole('button', { name: '全時立即濾藍光' }).click();
+  await sheet.getByRole('slider', { name: '濾藍光色溫強度' }).fill('85');
+  await expect.poll(async () => {
+    const c = (await page.evaluate(() => window.electronAPI.getSystemTelemetry())).colorState;
+    return c.phase === 'always-warm' && c.saturation === 1 && c.warmth >= 0.8;
+  }).toBe(true);
+
+  await page.keyboard.press('Escape');
+  await expect(sheet).toBeHidden();
+  await expect(opener).toBeFocused();
+
+  // Verify settings persist across restart (re-query locator on the fresh Electron page)
+  await app.close();
+  await launch();
+  await dismissMorning();
+  const restartedOpener = page.locator('.eyecare-quick-btn');
+  await expect(restartedOpener).toContainText('濾藍光');
+  await restartedOpener.click();
+  await expect(page.getByRole('slider', { name: '濾藍光色溫強度' })).toHaveValue('85');
+  await page.keyboard.press('Escape');
 });

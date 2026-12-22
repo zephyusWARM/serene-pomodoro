@@ -31,6 +31,10 @@ export const INTENTION_HISTORY_KEY = 'serene-intention-history';
 export const DEFAULT_GUARDIAN_SETTINGS = {
   circadianEnabled: true,
   fluxWarmthEnabled: true,
+  nightColorMode: 'grayscale',
+  warmthIntensity: 65,
+  alwaysWarmEnabled: false,
+  grayscaleWarmthEnabled: false,
   windDownStart: '23:00',
   grayscaleAt: '00:10',
   wakeTime: '06:00',
@@ -38,15 +42,21 @@ export const DEFAULT_GUARDIAN_SETTINGS = {
   lunchStart: '12:10',
   lunchEnd: '13:00',
   smartRestEnabled: true,
+  smartRestMode: 'grayscale',
   meetingAutoDetect: true,
   meetingManualMode: false,
   sedentaryRadarEnabled: true,
   sedentaryLimitMinutes: 45,
+  oledDimmerPercent: 65,
+  ambientVolume: 70,
+  ambientBreakSoften: true,
 };
 
 const TIME_RE = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const REFLECTION_VALUES = new Set(['fulfilled', 'progressed', 'deferred']);
+const NIGHT_COLOR_MODES = new Set(['grayscale', 'soft-desat', 'warm-color']);
+const SMART_REST_MODES = new Set(['grayscale', 'warm-dim']);
 
 export function normalizeGuardianSettings(value) {
   const result = { ...DEFAULT_GUARDIAN_SETTINGS };
@@ -55,13 +65,24 @@ export function normalizeGuardianSettings(value) {
   for (const key of [
     'circadianEnabled',
     'fluxWarmthEnabled',
+    'alwaysWarmEnabled',
+    'grayscaleWarmthEnabled',
     'lunchGrayscaleEnabled',
     'smartRestEnabled',
     'meetingAutoDetect',
     'meetingManualMode',
     'sedentaryRadarEnabled',
+    'ambientBreakSoften',
   ]) {
     if (typeof value[key] === 'boolean') result[key] = value[key];
+  }
+
+  if (typeof value.nightColorMode === 'string' && NIGHT_COLOR_MODES.has(value.nightColorMode)) {
+    result.nightColorMode = value.nightColorMode;
+  }
+
+  if (typeof value.smartRestMode === 'string' && SMART_REST_MODES.has(value.smartRestMode)) {
+    result.smartRestMode = value.smartRestMode;
   }
 
   for (const key of ['windDownStart', 'grayscaleAt', 'wakeTime', 'lunchStart', 'lunchEnd']) {
@@ -76,6 +97,30 @@ export function normalizeGuardianSettings(value) {
     value.sedentaryLimitMinutes <= 120
   ) {
     result.sedentaryLimitMinutes = value.sedentaryLimitMinutes;
+  }
+
+  if (
+    Number.isInteger(value.oledDimmerPercent) &&
+    value.oledDimmerPercent >= 10 &&
+    value.oledDimmerPercent <= 92
+  ) {
+    result.oledDimmerPercent = value.oledDimmerPercent;
+  }
+
+  if (
+    Number.isInteger(value.warmthIntensity) &&
+    value.warmthIntensity >= 10 &&
+    value.warmthIntensity <= 100
+  ) {
+    result.warmthIntensity = value.warmthIntensity;
+  }
+
+  if (
+    Number.isInteger(value.ambientVolume) &&
+    value.ambientVolume >= 10 &&
+    value.ambientVolume <= 100
+  ) {
+    result.ambientVolume = value.ambientVolume;
   }
 
   return result;

@@ -9,6 +9,7 @@ import MorningIntentionModal from './components/MorningIntentionModal';
 import EveningShutdownModal from './components/EveningShutdownModal';
 import CompactBar from './components/CompactBar';
 import TodaySheet from './components/TodaySheet';
+import EyeCareSheet from './components/EyeCareSheet';
 import useTimer from './hooks/useTimer';
 import useSettings from './hooks/useSettings';
 import useStats from './hooks/useStats';
@@ -31,6 +32,8 @@ import {
   TrayIcon,
   IslandIcon,
   ShieldIcon,
+  MoonDimIcon,
+  EyeIcon,
 } from './components/Icons';
 
 const AMBIENT_ITEMS = [
@@ -80,10 +83,18 @@ function App() {
     meetingActive,
     micOrCamActive,
     circadianState,
+    colorSnoozed,
+    colorSnoozeRemainingMinutes,
+    toggleColorSnooze,
+    clearColorSnooze,
     smartRestEnforced,
     sedentaryAlertVisible,
     sedentaryMinutes,
     dismissSedentaryAlert,
+    oledDimmer,
+    toggleOledDimmer,
+    setOledDimmerPercent,
+    toggleOledPureBlack,
   } = useGuardian({ isTimerActive: isActive, mode });
 
   useEffect(() => {
@@ -101,6 +112,7 @@ function App() {
   } = useMorningIntention({ isFocusActive: isActive && mode === 'focus' });
 
   const [showToday, setShowToday] = useState(false);
+  const [showEyeCare, setShowEyeCare] = useState(false);
   const [showShutdownModal, setShowShutdownModal] = useState(false);
   const [compact, setCompact] = useState(false);
   const [switching, setSwitching] = useState(false);
@@ -119,7 +131,10 @@ function App() {
     try {
       await window.electronAPI.setCompact(next);
       setCompact(next);
-      if (next) setShowToday(false);
+      if (next) {
+        setShowToday(false);
+        setShowEyeCare(false);
+      }
     } finally {
       requestAnimationFrame(() => {
         setSwitching(false);
@@ -134,6 +149,14 @@ function App() {
     if (compact && needsFullWidget) switchCompact(false);
   }, [compact, needsFullWidget, switchCompact]);
 
+  // Close non-blocking bottom sheets when a break finishes so break-done owns focus and visibility
+  useEffect(() => {
+    if (focusEndState === 'break-done') {
+      setShowToday(false);
+      setShowEyeCare(false);
+    }
+  }, [focusEndState]);
+
   // Stats listener + notification permission
   useEffect(() => {
     window.addEventListener('focus-session-completed', recordFocusSession);
@@ -146,13 +169,6 @@ function App() {
     return () => window.removeEventListener('focus-session-completed', recordFocusSession);
   }, [recordFocusSession]);
 
-  // Electron overlay IPC listener (separate effect to avoid leak)
-  // Use refs so the listener closure always sees the latest handlers
-  const handleRestCompleteRef = useRef(handleRestComplete);
-  const handleChooseWaitRef = useRef(handleChooseWait);
-  useEffect(() => { handleRestCompleteRef.current = handleRestComplete; }, [handleRestComplete]);
-  useEffect(() => { handleChooseWaitRef.current = handleChooseWait; }, [handleChooseWait]);
-
   // Sync timer, intention and meeting status to Electron Tray
   useEffect(() => {
     if (!window.electronAPI?.updateTrayStatus) return;
@@ -163,8 +179,23 @@ function App() {
       isRunning: isActive,
       intentionText: todayIntention,
       meetingManualMode: guardianSettings.meetingManualMode,
+      nightColorMode: guardianSettings.nightColorMode,
+      alwaysWarmEnabled: guardianSettings.alwaysWarmEnabled,
+      colorSnoozed,
+      circadianLabel: circadianState?.label || '',
     });
-  }, [minutes, seconds, mode, isActive, todayIntention, guardianSettings.meetingManualMode]);
+  }, [
+    minutes,
+    seconds,
+    mode,
+    isActive,
+    todayIntention,
+    guardianSettings.meetingManualMode,
+    guardianSettings.nightColorMode,
+    guardianSettings.alwaysWarmEnabled,
+    colorSnoozed,
+    circadianState?.label,
+  ]);
 
   // Sync break countdown & smart-rest warning to Electron perimeter break glow
   useEffect(() => {
@@ -212,7 +243,7 @@ function App() {
   useEffect(() => {
     const handleKeyDown = (e) => {
       if (e.defaultPrevented || e.repeat || e.ctrlKey || e.altKey || e.metaKey) return;
-      if ((showMorningModal || showShutdownModal || showToday) && focusEndState !== 'break-done') return;
+      if ((showMorningModal || showShutdownModal || showToday || showEyeCare) && focusEndState !== 'break-done') return;
       const activeEl = document.activeElement;
       if (
         activeEl &&
@@ -253,7 +284,7 @@ function App() {
       } else if ((e.key === 'd' || e.key === 'D') && compact) {
         e.preventDefault();
         window.electronAPI?.dodgeIsland?.();
-      } else if ((e.key === 'i' || e.key === 'I') && canCompact && !needsFullWidget && !showToday) {
+      } else if ((e.key === 'i' || e.key === 'I') && canCompact && !needsFullWidget && !showToday && !showEyeCare) {
         e.preventDefault();
         switchCompact(!compact);
       }
@@ -276,6 +307,7 @@ function App() {
     compact,
     needsFullWidget,
     showToday,
+    showEyeCare,
     switchCompact,
     canUseGrace,
     isTransitioning,
@@ -327,6 +359,18 @@ function App() {
     }
   }
 
+  const eyeCareQuickLabel = colorSnoozed
+    ? '原色'
+    : guardianSettings.alwaysWarmEnabled
+      ? '濾藍光'
+      : guardianSettings.nightColorMode === 'warm-color'
+        ? '暖光'
+        : guardianSettings.nightColorMode === 'soft-desat'
+          ? '柔彩'
+          : '黑白';
+  const eyeCareQuickActive =
+    circadianState.phase !== 'day' && circadianState.phase !== 'color-snoozed';
+
   return (
     <div
       className="app"
@@ -342,7 +386,11 @@ function App() {
       <div className="app-bg app-bg-long" />
 
       {/* ── Ambient Audio ── */}
-      <AmbientPlayer sound={settings.ambientSound} />
+      <AmbientPlayer
+        sound={settings.ambientSound}
+        volume={(guardianSettings.ambientVolume ?? 70) / 100}
+        soften={Boolean(guardianSettings.ambientBreakSoften && mode !== 'focus' && isActive)}
+      />
 
       {/* ── Transition Overlay ── */}
       {isTransitioning && (
@@ -417,10 +465,28 @@ function App() {
 
       {/* ── Today / this week ── */}
       <TodaySheet
-        visible={showToday && !compact}
+        visible={showToday && !compact && focusEndState !== 'break-done'}
         todayCount={todayFocusCount}
+        focusDuration={settings.focusDuration}
         onClose={() => setShowToday(false)}
         onOpenShutdown={() => setShowShutdownModal(true)}
+      />
+
+      {/* ── Night Eye-Care & Blue-Light Control Center ── */}
+      <EyeCareSheet
+        visible={showEyeCare && !compact && focusEndState !== 'break-done'}
+        guardianSettings={guardianSettings}
+        onUpdateGuardian={updateGuardianSetting}
+        circadianState={circadianState}
+        colorSnoozed={colorSnoozed}
+        colorSnoozeRemainingMinutes={colorSnoozeRemainingMinutes}
+        onToggleColorSnooze={toggleColorSnooze}
+        onClearColorSnooze={clearColorSnooze}
+        oledDimmer={oledDimmer}
+        onToggleOledDimmer={toggleOledDimmer}
+        onSetOledDimmerPercent={setOledDimmerPercent}
+        onToggleOledPureBlack={toggleOledPureBlack}
+        onClose={() => setShowEyeCare(false)}
       />
 
       {compact ? (
@@ -432,13 +498,15 @@ function App() {
           isActive={isActive}
           progress={progress}
           isTransitioning={isTransitioning}
+          circadianState={circadianState}
+          meetingActive={meetingActive}
           onToggle={isActive ? pauseTimer : startTimer}
           onExpand={() => switchCompact(false)}
           onDodge={() => window.electronAPI?.dodgeIsland?.()}
         />
       ) : (
         /* ── Content layer ── */
-        <div className="app-content" inert={showMorningModal || showShutdownModal || focusEndState === 'break-done' || showToday}>
+        <div className="app-content" inert={showMorningModal || showShutdownModal || focusEndState === 'break-done' || showToday || showEyeCare}>
 
           {/* Title Bar */}
           <div className="title-bar">
@@ -454,6 +522,10 @@ function App() {
                 circadianState={circadianState}
                 meetingActive={meetingActive}
                 micOrCamActive={micOrCamActive}
+                oledDimmer={oledDimmer}
+                onToggleOledDimmer={toggleOledDimmer}
+                onSetOledDimmerPercent={setOledDimmerPercent}
+                onToggleOledPureBlack={toggleOledPureBlack}
               />
               <button
                 type="button"
@@ -571,19 +643,49 @@ function App() {
             })}
           </div>
 
-          {/* Today: dots + count, opens the week */}
-          <button
-            className="today-btn"
-            onClick={() => setShowToday(true)}
-            aria-haspopup="dialog"
-            aria-label={`今日專注 ${todayFocusCount} 段，查看本週`}
-            title="查看本週專注"
-          >
-            <span className="progress-dots-container" aria-hidden="true">
-              {renderDots()}
-            </span>
-            <span className="today-count" aria-hidden="true">今日 {todayFocusCount}</span>
-          </button>
+          {/* Bottom bar: today progress + eye-care control + 1-click OLED dimmer */}
+          <div className="bottom-bar">
+            <button
+              className="today-btn"
+              onClick={() => setShowToday(true)}
+              aria-haspopup="dialog"
+              aria-label={`今日專注 ${todayFocusCount} 段，查看本週`}
+              title="查看本週專注"
+            >
+              <span className="progress-dots-container" aria-hidden="true">
+                {renderDots()}
+              </span>
+              <span className="today-count" aria-hidden="true">今日 {todayFocusCount}</span>
+            </button>
+
+            <button
+              type="button"
+              className={`eyecare-quick-btn${eyeCareQuickActive ? ' active' : ''}`}
+              onClick={() => setShowEyeCare(true)}
+              aria-haspopup="dialog"
+              aria-label={`開啟護眼與濾藍光控制中心（目前：${eyeCareQuickLabel}）`}
+              title={`夜間護眼：${circadianState.label}（點擊切換黑白／濾藍光，快捷鍵 Ctrl+Alt+N）`}
+            >
+              <EyeIcon size={13} className="eyecare-quick-icon" />
+              <span>{eyeCareQuickLabel}</span>
+            </button>
+
+            <button
+              type="button"
+              className={`dimmer-quick-btn${oledDimmer.enabled ? ' active' : ''}`}
+              onClick={() => toggleOledDimmer()}
+              aria-pressed={oledDimmer.enabled}
+              aria-label="一鍵切換 OLED 螢幕調暗"
+              title="一鍵切換 OLED 螢幕調暗 (快捷鍵 Ctrl+Alt+0)"
+            >
+              <MoonDimIcon size={13} className="dimmer-quick-icon" />
+              <span>
+                {oledDimmer.enabled
+                  ? (oledDimmer.pureBlack ? '純黑' : `${oledDimmer.percent}%`)
+                  : '調暗'}
+              </span>
+            </button>
+          </div>
 
           {/* Passive Sedentary Radar Banner */}
           {sedentaryAlertVisible && !isActive && (

@@ -123,6 +123,26 @@ contextBridge.exposeInMainWorld('electronAPI', {
         return () => ipcRenderer.removeListener('island-ghost-changed', listener);
     },
 
+    // OLED 螢幕調暗控制
+    setOledDimmer: (payload) => {
+        return ipcRenderer.invoke('set-oled-dimmer', payload);
+    },
+    getOledDimmer: () => {
+        return ipcRenderer.invoke('get-oled-dimmer');
+    },
+    onOledDimmerChanged: (callback) => {
+        const listener = (event, state) => callback(state);
+        ipcRenderer.on('oled-dimmer-changed', listener);
+        return () => ipcRenderer.removeListener('oled-dimmer-changed', listener);
+    },
+
+    // 監聽來自系統列或快捷鍵的護眼色彩模式快速切換
+    onGuardianQuickAction: (callback) => {
+        const listener = (event, action) => callback(action);
+        ipcRenderer.on('guardian-quick-action', listener);
+        return () => ipcRenderer.removeListener('guardian-quick-action', listener);
+    },
+
     // 監聽從系統列點擊開啟晨間心向
     onOpenMorningModal: (callback) => {
         const listener = () => callback();
